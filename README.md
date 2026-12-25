@@ -1,0 +1,55 @@
+# Personal KOReader Patches & Plugins
+
+A lightweight collection of KOReader user patches and plugins, designed to be pulled directly on the e-reader over Wi-Fi using **`patchsync.koplugin`** (no USB cable needed after the first install).
+
+## Branches
+
+- **`stable`** *(default)* — Tested patches and plugins for daily reading.
+- **`testing`** — New patches and tweaks to try out before promoting to `stable`.
+
+Switch between `stable` and `testing` anytime from inside KOReader (**Tools → More tools → Patch sync → Branch**).
+
+## What's Included
+
+### Plugins (`plugins/`)
+
+| Plugin | Path | What it does |
+|---|---|---|
+| **Patch sync** | [`plugins/patchsync.koplugin/`](plugins/patchsync.koplugin/) | Adds a **Patch sync** menu in KOReader (**Tools → More tools → Patch sync**) and a gesture action (**Patch sync: pull now**) to pull `patches/` and `plugins/` from any GitHub repo and branch over Wi-Fi, syntax-checks every Lua file before writing, preserves `.lua.disabled` state, and never touches unrelated local patches or plugins. |
+
+### User Patches (`patches/`)
+
+| Patch | Path | What it does |
+|---|---|---|
+| **Exact dictionary match first** | [`patches/2-dict-exact-match-first.lua`](patches/2-dict-exact-match-first.lua) | Fixes a quirk in KOReader's dictionary engine (`sdcv`) where looking up a word like *"tantalizing"* shows *"tantalize"* first just because it sorts earlier alphabetically. Promotes exact headword matches first within each dictionary while keeping your dictionary priority order intact. |
+
+## First-Time Install (only needed once)
+
+1. Copy `plugins/patchsync.koplugin/` into `koreader/plugins/` on your device.
+2. Restart KOReader.
+3. Open **Tools → More tools → Patch sync → Pull now (stable)** and restart when prompted.
+
+From then on, all future patches, vendored 3rd-party plugins, and updates to `patchsync.koplugin` itself pull directly on your e-reader in one tap.
+
+## Configuration
+
+`patchsync.koplugin` stores its settings in **`koreader/settings/patchsync.lua`** (editable in KOReader under **Patch sync → Settings**, or directly on disk):
+
+```lua
+return {
+    ["repo"] = "allvpv/koreader-patches",
+    ["branches"] = { "stable", "testing" },
+    ["branch"] = "stable",
+}
+```
+
+Anyone forking this repo can point `repo` and `branches` at their own GitHub repository and branch names.
+
+*(Sync state is stored separately in `koreader/settings/patchsync_state.lua` so your config stays clean and is never overwritten during self-updates.)*
+
+## Running Tests
+
+```sh
+luajit tests/test_patchsync.lua
+luajit tests/test_dict_exact_match_first.lua
+```
