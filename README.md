@@ -23,6 +23,7 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 |---|---|---|
 | **Exact dictionary match first** | [`patches/2-dict-exact-match-first.lua`](patches/2-dict-exact-match-first.lua) | Fixes a quirk in KOReader's dictionary engine (`sdcv`) where looking up a word like *"tantalizing"* shows *"tantalize"* first just because it sorts earlier alphabetically. Promotes exact headword matches first within each dictionary while keeping your dictionary priority order intact. |
 | **Sleep-screen reading progress bar** | [`patches/2-screensaver-progress-bar.lua`](patches/2-screensaver-progress-bar.lua) | Adds a super-thin edge-to-edge reading progress bar below the book cover on KOReader's sleep screen (dark-gray unread track, light-gray fill, no border or ticks). Shrinks the cover height by a few pixels so the bar never overlaps the cover artwork. |
+| **Larger book layout cache (256 MB)** | [`patches/2-cr3-cache-size.lua`](patches/2-cr3-cache-size.lua) | Raises KOReader's on-disk EPUB/book layout cache (`cache/cr3cache/`) from the default 64 MB to at least 256 MB so opening one huge book doesn't evict all your other cached books. |
 
 ## First-Time Install (only needed once)
 
@@ -54,4 +55,5 @@ Anyone forking this repo can point `repo` and `branches` at their own GitHub rep
 luajit tests/test_patchsync.lua
 luajit tests/test_dict_exact_match_first.lua
 luajit tests/test_screensaver_progress_bar.lua
+luajit tests/test_cr3_cache_size.lua
 ```
