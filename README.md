@@ -22,6 +22,7 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 | Patch | Path | What it does |
 |---|---|---|
 | **Exact dictionary match first** | [`patches/2-dict-exact-match-first.lua`](patches/2-dict-exact-match-first.lua) | Fixes a quirk in KOReader's dictionary engine (`sdcv`) where looking up a word like *"tantalizing"* shows *"tantalize"* first just because it sorts earlier alphabetically. Promotes exact headword matches first within each dictionary while keeping your dictionary priority order intact. |
+| **Sleep-screen reading progress bar** | [`patches/2-screensaver-progress-bar.lua`](patches/2-screensaver-progress-bar.lua) | Adds a super-thin edge-to-edge reading progress bar below the book cover on KOReader's sleep screen (1px top hairline, black background, light-gray fill, no ticks). Shrinks the cover height by a few pixels so the bar never overlaps the cover artwork. |
 
 ## First-Time Install (only needed once)
 
@@ -52,4 +53,5 @@ Anyone forking this repo can point `repo` and `branches` at their own GitHub rep
 ```sh
 luajit tests/test_patchsync.lua
 luajit tests/test_dict_exact_match_first.lua
+luajit tests/test_screensaver_progress_bar.lua
 ```
