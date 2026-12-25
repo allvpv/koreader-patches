@@ -23,7 +23,7 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 |---|---|---|
 | **Exact dictionary match first** | [`patches/2-dict-exact-match-first.lua`](patches/2-dict-exact-match-first.lua) | Fixes a quirk in KOReader's dictionary engine (`sdcv`) where looking up a word like *"tantalizing"* shows *"tantalize"* first just because it sorts earlier alphabetically. Promotes exact headword matches first within each dictionary while keeping your dictionary priority order intact. |
 | **Sleep-screen reading progress bar** | [`patches/2-screensaver-progress-bar.lua`](patches/2-screensaver-progress-bar.lua) | Adds a super-thin edge-to-edge reading progress bar below the book cover on KOReader's sleep screen (dark-gray unread track, light-gray fill, no border or ticks). Shrinks the cover height by a few pixels so the bar never overlaps the cover artwork. |
-| **Custom settings** | [`patches/2-custom-settings.lua`](patches/2-custom-settings.lua) | Applies personal hidden/advanced KOReader settings on startup from a simple Lua table (currently raises the on-disk EPUB layout cache `cre_disk_cache_max_size` from 64 MB to 256 MB). |
+| **Custom settings** | [`patches/2-custom-settings.lua`](patches/2-custom-settings.lua) | Applies personal hidden/advanced KOReader settings on startup from a simple Lua table (currently raises the on-disk EPUB layout cache `cre_disk_cache_max_size` from 64 MB to 1 GB / 1024 MB). |
 
 ## First-Time Install (only needed once)
 

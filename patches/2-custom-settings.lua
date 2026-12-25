@@ -8,7 +8,7 @@ Install: copy into `koreader/patches/2-custom-settings.lua` and restart KOReader
 
 local CUSTOM_SETTINGS = {
     -- CREngine on-disk layout cache cap in MB (KOReader default: 64)
-    cre_disk_cache_max_size = 256,
+    cre_disk_cache_max_size = 1024,
 }
 
 if G_reader_settings then
