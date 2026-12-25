@@ -1,7 +1,7 @@
 --[[--
 Minimal edge-to-edge reading progress bar below the book cover on KOReader's
-sleep screen: 1px top separator, black background, light-gray/white fill,
-super thin, no chapter ticks, never overlaps the cover artwork.
+sleep screen: dark-gray unread track, light-gray/white fill, super thin,
+no borders or chapter ticks, never overlaps the cover artwork.
 
 Install: copy into `koreader/patches/2-screensaver-progress-bar.lua` and restart KOReader.
 --]]--
@@ -9,8 +9,6 @@ Install: copy into `koreader/patches/2-screensaver-progress-bar.lua` and restart
 local Blitbuffer = require("ffi/blitbuffer")
 local BookList = require("ui/widget/booklist")
 local Device = require("device")
-local Geom = require("ui/geometry")
-local LineWidget = require("ui/widget/linewidget")
 local ProgressWidget = require("ui/widget/progresswidget")
 local Screensaver = require("ui/screensaver")
 local ScreenSaverWidget = require("ui/widget/screensaverwidget")
@@ -18,11 +16,9 @@ local VerticalGroup = require("ui/widget/verticalgroup")
 local Screen = Device.screen
 
 -- Appearance (easy to tweak):
-local SEPARATOR_HEIGHT = 1                          -- 1 physical px top hairline
 local BAR_HEIGHT = Screen:scaleBySize(3)            -- ~6 px (~0.5 mm) on 300 DPI PW5 (try 2 for ~4 px)
-local SEPARATOR_COLOR = Blitbuffer.COLOR_GRAY_9     -- visible against both light & dark covers
-local BG_COLOR = Blitbuffer.COLOR_BLACK             -- unread background
-local FILL_COLOR = Blitbuffer.COLOR_GRAY_D          -- reading progress (swap to COLOR_WHITE for max contrast)
+local BG_COLOR = Blitbuffer.COLOR_GRAY_2            -- very dark gray unread track (COLOR_GRAY_1 darker, COLOR_GRAY_3 lighter)
+local FILL_COLOR = Blitbuffer.COLOR_GRAY_D          -- light-gray reading progress (or COLOR_WHITE for max contrast)
 
 local function getReadingPercent()
     local ui = Screensaver.ui
@@ -57,17 +53,12 @@ function ScreenSaverWidget:init()
         if percent then
             percent = math.max(0, math.min(1, percent))
             local screen_w, screen_h = Screen:getWidth(), Screen:getHeight()
-            local total_bar_h = SEPARATOR_HEIGHT + BAR_HEIGHT
 
-            shrinkCoverHeight(self.widget, screen_h - total_bar_h)
+            shrinkCoverHeight(self.widget, screen_h - BAR_HEIGHT)
 
             self.widget = VerticalGroup:new{
                 align = "left",
                 self.widget,
-                LineWidget:new{
-                    dimen = Geom:new{ w = screen_w, h = SEPARATOR_HEIGHT },
-                    background = SEPARATOR_COLOR,
-                },
                 ProgressWidget:new{
                     width = screen_w,
                     height = BAR_HEIGHT,
