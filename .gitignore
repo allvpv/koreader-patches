@@ -1,0 +1,3 @@
+# Local per-device rssreader config/credentials (never commit to this public repo)
+plugins/rssreader.koplugin/rssreader_configuration.lua
+plugins/rssreader.koplugin/rssreader_local_defaults.lua
