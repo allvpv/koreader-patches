@@ -16,6 +16,7 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 | Plugin | Path | What it does |
 |---|---|---|
 | **Patch sync** | [`plugins/patchsync.koplugin/`](plugins/patchsync.koplugin/) | Adds a **Patch sync** menu in KOReader (**Tools → More tools → Patch sync**) and a gesture action (**Patch sync: pull now**) to pull `patches/` and `plugins/` from any GitHub repo and branch over Wi-Fi, syntax-checks every Lua file before writing, preserves `.lua.disabled` state, and never touches unrelated local patches or plugins. |
+| **LiveLight** *(vendored, `v1.2.0`)* | [`plugins/livelight.koplugin/`](plugins/livelight.koplugin/) | Vendored from [ironicsans/livelight.koplugin](https://github.com/ironicsans/livelight.koplugin) (AGPL-3.0). Turns left/right edge vertical drags into continuous real-time brightness and warmth sliders instead of KOReader's lift-to-apply swipes. Configurable per edge under **Settings → Taps and gestures → LiveLight**. |
 
 ### User Patches (`patches/`)
 
