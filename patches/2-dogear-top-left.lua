@@ -27,6 +27,9 @@ local orig_onSetPageMargins = ReaderDogear.onSetPageMargins
 
 function ReaderDogear:onSetPageMargins(margins)
     if margins then
+        -- KOReader passes margins as { left, top, right, bottom } and sizes the dogear
+        -- from max(top, right). Pass left (margins[1]) in the right slot (margins[3])
+        -- without mutating the caller's table so it sizes from max(top, left) instead.
         margins = { margins[1], margins[2], margins[1], margins[4] }
     end
     return orig_onSetPageMargins(self, margins)
