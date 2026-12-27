@@ -35,13 +35,13 @@ package.loaded["device/gesturedetector"] = GestureDetector
 dofile("patches/2-pan-threshold.lua")
 
 -- 1. Existing GestureDetector instance gets updated immediately on load
-assert(gd_instance.PAN_THRESHOLD == 26, "expected 14 dp at 300 DPI = 26 px, got " .. tostring(gd_instance.PAN_THRESHOLD))
+assert(gd_instance.PAN_THRESHOLD == 15, "expected 8 dp at 300 DPI = 15 px, got " .. tostring(gd_instance.PAN_THRESHOLD))
 
 -- 2. Re-running init() (e.g., after Device:setScreenDPI) preserves the patched threshold
 --    while keeping other GestureDetector distances intact
 gd_instance.screen = makeScreen(160)
 gd_instance:init()
-assert(gd_instance.PAN_THRESHOLD == 14, "expected 14 dp at 160 DPI = 14 px, got " .. tostring(gd_instance.PAN_THRESHOLD))
+assert(gd_instance.PAN_THRESHOLD == 8, "expected 8 dp at 160 DPI = 8 px, got " .. tostring(gd_instance.PAN_THRESHOLD))
 assert(gd_instance.DOUBLE_TAP_DISTANCE == 50, "expected other thresholds untouched")
 
 print("test_pan_threshold: OK")

@@ -1,8 +1,8 @@
 --[[--
 Lower KOReader's drag detection threshold (`PAN_THRESHOLD`) from 35 dp (~5.5 mm)
-to 14 dp (~2.2 mm) — closer to iOS (~10 dp) / Android (8 dp) touch slop — so
-slow edge drags (e.g. LiveLight) register before a short hold interval (200 ms)
-triggers text selection.
+to 8 dp (~1.3 mm, matching Android's `touchSlop`) so slow edge drags (e.g.
+LiveLight) register cleanly before a short hold interval (200 ms) triggers text
+selection.
 
 Install: copy into `koreader/patches/2-pan-threshold.lua` and restart KOReader.
 --]]--
@@ -10,7 +10,7 @@ Install: copy into `koreader/patches/2-pan-threshold.lua` and restart KOReader.
 local Device = require("device")
 local GestureDetector = require("device/gesturedetector")
 
-local PAN_THRESHOLD_DP = 14 -- ~2.2 mm (KOReader default: 35 dp / ~5.5 mm)
+local PAN_THRESHOLD_DP = 8 -- ~1.3 mm (KOReader default: 35 dp / ~5.5 mm; Android: 8 dp)
 
 local orig_init = GestureDetector.init
 
