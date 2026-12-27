@@ -17,7 +17,6 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 |---|---|---|
 | **Patch sync** | [`plugins/patchsync.koplugin/`](plugins/patchsync.koplugin/) | Adds a **Patch sync** menu in KOReader (**Tools → More tools → Patch sync**) and a gesture action (**Patch sync: pull now**) to pull `patches/` and `plugins/` from any GitHub repo and branch over Wi-Fi, syntax-checks every Lua file before writing, preserves `.lua.disabled` state, and never touches unrelated local patches or plugins. |
 | **LiveLight** *(vendored, `v1.2.0`)* | [`plugins/livelight.koplugin/`](plugins/livelight.koplugin/) | Vendored from [ironicsans/livelight.koplugin](https://github.com/ironicsans/livelight.koplugin) (AGPL-3.0). Turns left/right edge vertical drags into continuous real-time brightness and warmth sliders instead of KOReader's lift-to-apply swipes. Configurable per edge under **Settings → Taps and gestures → LiveLight**. |
-| **RSS Reader** *(vendored, `v1.21.0`)* | [`plugins/rssreader.koplugin/`](plugins/rssreader.koplugin/) | Vendored from [omer-faruq/rssreader.koplugin](https://github.com/omer-faruq/rssreader.koplugin) (GPL-3.0). Full-featured RSS reader inside KOReader (**Search → RSS Reader**) supporting local feeds/OPML and synced accounts (CommaFeed, Miniflux, FreshRSS, Feedbin, NewsBlur, Fever), offline downloads, and native EPUB reading. Your on-device `rssreader_configuration.lua` and `rssreader_local_defaults.lua` stay untracked so `patchsync` never overwrites them. |
 
 ### User Patches (`patches/`)
 
@@ -26,6 +25,7 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 | **Exact dictionary match first** | [`patches/2-dict-exact-match-first.lua`](patches/2-dict-exact-match-first.lua) | Fixes a quirk in KOReader's dictionary engine (`sdcv`) where looking up a word like *"tantalizing"* shows *"tantalize"* first just because it sorts earlier alphabetically. Promotes exact headword matches first within each dictionary while keeping your dictionary priority order intact. |
 | **Sleep-screen reading progress bar** | [`patches/2-screensaver-progress-bar.lua`](patches/2-screensaver-progress-bar.lua) | Adds a super-thin edge-to-edge reading progress bar below the book cover on KOReader's sleep screen (dark-gray unread track, light-gray fill, no border or ticks). Shrinks the cover height by a few pixels so the bar never overlaps the cover artwork. |
 | **Custom settings** | [`patches/2-custom-settings.lua`](patches/2-custom-settings.lua) | Applies personal hidden/advanced KOReader settings on startup from a simple Lua table (currently raises the on-disk EPUB layout cache `cre_disk_cache_max_size` from 64 MB to 1 GB / 1024 MB). |
+| **Top-left bookmark dogear** | [`patches/2-dogear-top-left.lua`](patches/2-dogear-top-left.lua) | Moves KOReader's mini folded-corner bookmark icon from the top-right corner to the top-left corner (rotated 90° to hug the left edge and sized against the left margin) — useful when your bookmark tap gesture is on the top-left corner. |
 
 ## First-Time Install (only needed once)
 
@@ -58,4 +58,5 @@ luajit tests/test_patchsync.lua
 luajit tests/test_dict_exact_match_first.lua
 luajit tests/test_screensaver_progress_bar.lua
 luajit tests/test_custom_settings.lua
+luajit tests/test_dogear_top_left.lua
 ```
