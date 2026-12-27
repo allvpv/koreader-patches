@@ -27,6 +27,7 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 | **Custom settings** | [`patches/2-custom-settings.lua`](patches/2-custom-settings.lua) | Applies personal hidden/advanced KOReader settings on startup from a simple Lua table (currently raises the on-disk EPUB layout cache `cre_disk_cache_max_size` from 64 MB to 1 GB / 1024 MB). |
 | **Top-left bookmark dogear** | [`patches/2-dogear-top-left.lua`](patches/2-dogear-top-left.lua) | Moves KOReader's mini folded-corner bookmark icon from the top-right corner to the top-left corner (rotated 90° to hug the left edge and sized against the left margin) — useful when your bookmark tap gesture is on the top-left corner. |
 | **Smaller drag threshold** | [`patches/2-pan-threshold.lua`](patches/2-pan-threshold.lua) | Lowers KOReader's drag detection distance (`PAN_THRESHOLD`) from `35 dp` (~5.5 mm) to `8 dp` (~1.3 mm, matching Android `touchSlop`) so slow drags (like LiveLight edge slides) register cleanly even with a short hold interval (e.g. `200 ms`). |
+| **Compact Knuth justification menu** | [`patches/2-knuth-compact-menu.lua`](patches/2-knuth-compact-menu.lua) | Collapses the 9 Knuth / page-level justification rows in the `Aa` bottom bar into a single `Justification  [ greedy \| page-level \| ⋮ ]` row. Dims and disables `⋮` in `greedy` mode; tapping `⋮` in `page-level` mode opens a clean dialog with the 6 editable justification settings, full untruncated preset pickers, hold-for-help / hold-to-set-default, and `Custom…` numeric spinboxes. Safe no-op on stock KOReader. |
 
 ## First-Time Install (only needed once)
 
@@ -61,4 +62,5 @@ luajit tests/test_screensaver_progress_bar.lua
 luajit tests/test_custom_settings.lua
 luajit tests/test_dogear_top_left.lua
 luajit tests/test_pan_threshold.lua
+luajit tests/test_knuth_compact_menu.lua
 ```
