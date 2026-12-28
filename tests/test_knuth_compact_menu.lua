@@ -4,31 +4,105 @@
 local function makeMocks(with_knuth)
     local shown_dialogs = {}
     local closed_dialogs = {}
+    local dirty_calls = {}
     local tick_queue = {}
     local notify_sources = {}
     local show_values_calls = {}
     local orig_more_calls = {}
     local orig_tap_calls = {}
+    local created_switches = {}
 
-    local function T(fmt, ...)
-        local args = { ... }
-        return (fmt:gsub("%%(%d+)", function(n)
-            return tostring(args[tonumber(n)] or "")
-        end))
+    local function makeContainer(kind)
+        local M = {}
+        function M:extend(o)
+            o = o or {}
+            return setmetatable(o, { __index = self })
+        end
+        function M:new(o)
+            o = o or {}
+            o._type = kind
+            setmetatable(o, { __index = self })
+            if not o.ges_events then o.ges_events = {} end
+            if not o.key_events then o.key_events = {} end
+            if o.init then o:init() end
+            return o
+        end
+        return M
     end
 
-    local ButtonDialog = {}
-    function ButtonDialog:new(o)
-        o._type = "ButtonDialog"
-        return o
+    local Geom = {}
+    function Geom:new(o)
+        o = o or { x = 0, y = 0, w = 0, h = 0 }
+        o.x = o.x or 0
+        o.y = o.y or 0
+        o.w = o.w or 0
+        o.h = o.h or 0
+        return setmetatable(o, { __index = self })
     end
+    function Geom:copy()
+        return Geom:new{ x = self.x, y = self.y, w = self.w, h = self.h }
+    end
+    function Geom:combine(other)
+        return Geom:new{
+            x = math.min(self.x, other.x),
+            y = math.min(self.y, other.y),
+            w = math.max(self.w, other.w),
+            h = math.max(self.h, other.h),
+        }
+    end
+    function Geom:intersectWith(other)
+        return self.x >= other.x and self.x <= other.x + other.w
+            and self.y >= other.y and self.y <= other.y + other.h
+    end
+    function Geom:notIntersectWith(other)
+        return not self:intersectWith(other)
+    end
+
+    local TextWidget = {}
+    function TextWidget:new(o)
+        o = o or {}
+        o._type = "TextWidget"
+        return setmetatable(o, { __index = self })
+    end
+    function TextWidget:getSize()
+        return Geom:new{ w = #(self.text or "") * 10, h = 24 }
+    end
+    function TextWidget:setText(t)
+        self.text = t
+    end
+
+    local TitleBar = makeContainer("TitleBar")
+    local FrameContainer = makeContainer("FrameContainer")
+    local BottomContainer = makeContainer("BottomContainer")
+    local InputContainer = makeContainer("InputContainer")
+    local FocusManager = makeContainer("FocusManager")
+    local LeftContainer = makeContainer("LeftContainer")
+    local RightContainer = makeContainer("RightContainer")
+    local OverlapGroup = makeContainer("OverlapGroup")
+    local VerticalGroup = makeContainer("VerticalGroup")
+    local VerticalSpan = makeContainer("VerticalSpan")
+    local GestureRange = makeContainer("GestureRange")
 
     local UIManager = {}
     function UIManager:show(w)
         table.insert(shown_dialogs, w)
+        if w.dialog_frame and not w.dialog_frame.dimen then
+            w.dialog_frame.dimen = Geom:new{ x = 0, y = 800, w = 1236, h = 848 }
+        end
+        if w.onShow then w:onShow() end
     end
     function UIManager:close(w)
         table.insert(closed_dialogs, w)
+        if w.onCloseWidget then w:onCloseWidget() end
+    end
+    function UIManager:setDirty(w, region)
+        local rtype, dimen
+        if type(region) == "function" then
+            rtype, dimen = region()
+        else
+            rtype = region
+        end
+        table.insert(dirty_calls, { widget = w, rtype = rtype, dimen = dimen })
     end
     function UIManager:tickAfterNext(fn)
         table.insert(tick_queue, fn)
@@ -78,6 +152,22 @@ local function makeMocks(with_knuth)
     end
 
     local ToggleSwitch = {}
+    function ToggleSwitch:new(o)
+        o = o or {}
+        o._type = "ToggleSwitch"
+        local cells = {}
+        for i = 1, #(o.toggle or {}) do
+            cells[i] = { dim = false }
+        end
+        o.toggle_content = { cells }
+        setmetatable(o, { __index = self })
+        table.insert(created_switches, o)
+        return o
+    end
+    function ToggleSwitch:setPosition(pos)
+        self.position = pos
+        self:update()
+    end
     function ToggleSwitch:update()
         self._updated = (self._updated or 0) + 1
     end
@@ -97,8 +187,31 @@ local function makeMocks(with_knuth)
         if self.callback then
             self.callback(self.position)
         end
+        if self.toggle[self.position] ~= "⋮" and self.config and self.config.onConfigChoose then
+            self.config:onConfigChoose(self.values, self.name, self.event, self.args, self.position, self.hide_on_apply)
+        end
         return true
     end
+    function ToggleSwitch:onHoldSelect(_, gev)
+        local pos = self:calculatePosition(gev)
+        if self.toggle[pos] == "⋮" or not self.config or not self.config.onMakeDefault then
+            return true
+        end
+        self.config:onMakeDefault(self.name, self.name_text, self.values or self.args, self.toggle, pos)
+        return true
+    end
+
+    local Device = {
+        isTouchDevice = function() return true end,
+        hasKeys = function() return true end,
+        input = { group = { Back = { "Back" } } },
+        screen = {
+            getWidth = function() return 1236 end,
+            getHeight = function() return 1648 end,
+            getSize = function() return Geom:new{ x = 0, y = 0, w = 1236, h = 1648 } end,
+            scaleBySize = function(_, n) return n * 2 end,
+        },
+    }
 
     local function percentPair(val)
         return string.format("−%d\u{202F}%% / +%d\u{202F}%%", val[1], val[2])
@@ -187,7 +300,7 @@ local function makeMocks(with_knuth)
                 show_true_value_func = numberPair,
             },
             {
-                -- Locked no-op option (should be hidden AND omitted from dialog)
+                -- Locked no-op option (should be hidden AND omitted from sub-panel)
                 name = "justification_hyphen_penalty",
                 name_text = "Hyphen Penalties",
                 more_options = true,
@@ -220,7 +333,7 @@ local function makeMocks(with_knuth)
                 show_true_value_func = numberPair,
             },
             {
-                -- Locked no-op option (should be hidden AND omitted from dialog)
+                -- Locked no-op option (should be hidden AND omitted from sub-panel)
                 name = "justification_hyphen_demerits",
                 name_text = "Repeated-hyphen Penalties",
                 more_options = true,
@@ -265,14 +378,32 @@ local function makeMocks(with_knuth)
         { icon = "appbar.textsize", options = aa_options },
     }
 
-    package.loaded["ui/widget/buttondialog"] = ButtonDialog
+    package.loaded["ffi/blitbuffer"] = { COLOR_WHITE = "white", COLOR_BLACK = "black", COLOR_DARK_GRAY = "darkgray" }
+    package.loaded["ui/widget/container/bottomcontainer"] = BottomContainer
     package.loaded["ui/widget/configdialog"] = ConfigDialog
     package.loaded["ui/data/creoptions"] = CreOptions
+    package.loaded["device"] = Device
+    package.loaded["ui/widget/focusmanager"] = FocusManager
+    package.loaded["ui/font"] = { getFace = function(_, f, s) return { face = f, size = s } end }
+    package.loaded["ui/widget/container/framecontainer"] = FrameContainer
+    package.loaded["ui/geometry"] = Geom
+    package.loaded["ui/gesturerange"] = GestureRange
+    package.loaded["ui/widget/container/inputcontainer"] = InputContainer
+    package.loaded["ui/widget/container/leftcontainer"] = LeftContainer
     package.loaded["ui/widget/notification"] = Notification
+    package.loaded["ui/widget/overlapgroup"] = OverlapGroup
+    package.loaded["ui/widget/container/rightcontainer"] = RightContainer
+    package.loaded["ui/size"] = {
+        border = { default = 2 },
+        padding = { default = 10, large = 20, fullscreen = 30 },
+    }
+    package.loaded["ui/widget/textwidget"] = TextWidget
+    package.loaded["ui/widget/titlebar"] = TitleBar
     package.loaded["ui/widget/toggleswitch"] = ToggleSwitch
     package.loaded["ui/uimanager"] = UIManager
+    package.loaded["ui/widget/verticalgroup"] = VerticalGroup
+    package.loaded["ui/widget/verticalspan"] = VerticalSpan
     package.loaded["ui/data/optionsutil"] = optionsutil
-    package.loaded["ffi/util"] = { template = T }
     package.loaded["gettext"] = function(s) return s end
 
     return {
@@ -280,13 +411,16 @@ local function makeMocks(with_knuth)
         ConfigDialog = ConfigDialog,
         ToggleSwitch = ToggleSwitch,
         UIManager = UIManager,
+        Geom = Geom,
         shown_dialogs = shown_dialogs,
         closed_dialogs = closed_dialogs,
+        dirty_calls = dirty_calls,
         drainTicks = drainTicks,
         notify_sources = notify_sources,
         show_values_calls = show_values_calls,
         orig_more_calls = orig_more_calls,
         orig_tap_calls = orig_tap_calls,
+        created_switches = created_switches,
     }
 end
 
@@ -318,7 +452,7 @@ assert(by_name.line_breaking_mode.more_options == true, "expected more_options =
 assert(#by_name.line_breaking_mode.toggle == 2, "expected original toggle list preserved for optionsutil")
 assert(by_name.line_breaking_mode.more_options_param and type(by_name.line_breaking_mode.more_options_param.custom_callback) == "function")
 
-local all_knuth_detail_names = {
+for _, name in ipairs({
     "justification_word_spacing",
     "justification_letter_spacing",
     "justification_tracking_smoothness",
@@ -327,19 +461,20 @@ local all_knuth_detail_names = {
     "justification_line_penalty",
     "justification_hyphen_demerits",
     "justification_line_limits",
-}
-for _, name in ipairs(all_knuth_detail_names) do
+}) do
     assert(by_name[name].show == false, "expected show = false on " .. name)
 end
-assert(by_name.word_spacing.show == nil, "expected stock word_spacing untouched")
-assert(by_name.word_expansion.show == nil, "expected stock word_expansion untouched")
+assert(by_name.word_spacing.show == nil and by_name.word_expansion.show == nil)
 
--- Helper: fake ConfigDialog instance
-local choose_calls = {}
+-- Fake ConfigDialog instance
+local choice_calls = {}
+local event_calls = {}
 local default_calls = {}
+local parent_updates = 0
 local config_dialog = setmetatable({
     config_options = env.CreOptions,
     document = { _mock_doc = true },
+    dialog_frame = { dimen = env.Geom:new{ x = 0, y = 1100, w = 1236, h = 548 } },
     configurable = {
         line_breaking_mode = 0,
         justification_word_spacing = { 25, 35 },
@@ -349,168 +484,164 @@ local config_dialog = setmetatable({
         justification_line_penalty = { 10, 10000 },
         justification_line_limits = { 6, 33 },
     },
-    onConfigChoose = function(self, values, name, event, args, position, hide_on_apply)
-        table.insert(choose_calls, {
-            values = values, name = name, event = event,
-            args = args, position = position, hide_on_apply = hide_on_apply,
-        })
-        env.UIManager:tickAfterNext(function()
-            self.configurable[name] = values[position]
-        end)
+    onConfigChoice = function(self, name, value)
+        table.insert(choice_calls, { name = name, value = value })
+        self.configurable[name] = value
     end,
-    onMakeDefault = function(self, name, name_text, values, labels, position)
+    onConfigEvent = function(_, event, arg)
+        table.insert(event_calls, { event = event, arg = arg })
+    end,
+    onMakeDefault = function(_, name, name_text, values, labels, position)
         table.insert(default_calls, {
             name = name, name_text = name_text,
             values = values, labels = labels, position = position,
         })
     end,
+    update = function()
+        parent_updates = parent_updates + 1
+    end,
 }, { __index = env.ConfigDialog })
 
-local function makeSwitch(name, toggle, position)
-    local cells = {}
-    for i = 1, #toggle do
-        cells[i] = { dim = false }
-    end
-    return setmetatable({
+local function makeBottomBarSwitch(name, toggle, position)
+    local sw = env.ToggleSwitch:new{
         name = name,
         toggle = toggle,
-        position = position,
         config = config_dialog,
-        toggle_content = { cells },
         callback = function(pos)
             if toggle[pos] == "⋮" and name == "line_breaking_mode" then
                 local opt = by_name.line_breaking_mode
                 config_dialog:onConfigMoreChoose(opt.values, opt.default_value, opt.name, opt.event, pos, opt.name_text, opt.more_options_param)
             end
         end,
-    }, { __index = env.ToggleSwitch })
+    }
+    sw:setPosition(position)
+    return sw
 end
 
 -- 3. Option A: greedy mode dims `⋮` and ignores taps on `⋮`
-local jb_switch = makeSwitch("line_breaking_mode", { "greedy", "page-level", "⋮" }, 1)
-jb_switch:update()
+local jb_switch = makeBottomBarSwitch("line_breaking_mode", { "greedy", "page-level", "⋮" }, 1)
 assert(jb_switch.toggle_content[1][3].dim == true, "expected `⋮` dimmed in greedy mode")
 assert(jb_switch.toggle_content[1][1].dim == false, "expected `greedy` not dimmed")
 
 local handled = jb_switch:onTapSelect(nil, { mock_pos = 3 })
 assert(handled == true, "expected tap on disabled `⋮` consumed")
 assert(#env.orig_tap_calls == 0, "expected tap on `⋮` in greedy mode not forwarded")
-assert(#env.shown_dialogs == 0, "expected no dialog opened in greedy mode")
-assert(jb_switch.position == 1, "expected switch position unchanged when tapping dimmed `⋮`")
-
--- Belt-and-suspenders guard in onConfigMoreChoose while in greedy mode
-config_dialog:onConfigMoreChoose(
-    by_name.line_breaking_mode.values, 1, "line_breaking_mode", "SetLineBreakingMode",
-    3, "Justification", by_name.line_breaking_mode.more_options_param
-)
-assert(#env.shown_dialogs == 0, "expected custom_callback guard to skip opening in greedy mode")
+assert(#env.shown_dialogs == 0, "expected no sub-panel opened in greedy mode")
+assert(jb_switch.position == 1, "expected switch position unchanged")
 
 -- Unrelated toggle switch (e.g., word_expansion) is never dimmed or blocked
-local we_switch = makeSwitch("word_expansion", { "none", "some", "⋮" }, 1)
-we_switch:update()
-assert(we_switch.toggle_content[1][3].dim == false, "expected unrelated switch `⋮` untouched")
+local we_switch = makeBottomBarSwitch("word_expansion", { "none", "some", "⋮" }, 1)
+assert(we_switch.toggle_content[1][3].dim == false)
 we_switch:onTapSelect(nil, { mock_pos = 3 })
-assert(#env.orig_tap_calls == 1, "expected unrelated switch tap forwarded")
+assert(#env.orig_tap_calls == 1)
 
 -- Unrelated ConfigDialog:onConfigMoreChoose delegates to original
 config_dialog:onConfigMoreChoose({ 0, 5, 15 }, 0, "word_expansion", "SetWordExpansion", 3, "Word Expansion", { value_min = 0 })
 assert(#env.orig_more_calls == 1 and env.orig_more_calls[1].name == "word_expansion")
 
--- 4. Switching to page-level un-dims `⋮` immediately and enables tapping `⋮`
+-- 4. Switching to page-level un-dims `⋮` and opens bottom-anchored Option 1 sub-panel
 jb_switch:onTapSelect(nil, { mock_pos = 2 })
-assert(jb_switch.position == 2, "expected switch position = 2 (page-level)")
+assert(jb_switch.position == 2)
 assert(jb_switch.toggle_content[1][3].dim == false, "expected `⋮` un-dimmed immediately on tap of page-level")
 config_dialog.configurable.line_breaking_mode = 1
 
+local switches_before = #env.created_switches
 jb_switch:onTapSelect(nil, { mock_pos = 3 })
-assert(#env.shown_dialogs == 1, "expected main Page-level justification dialog opened")
-local main_dlg = env.shown_dialogs[1]
-assert(main_dlg.title == "Page-level justification")
-assert(main_dlg.use_info_style == false)
-assert(#main_dlg.buttons == 7, "expected 6 editable options + Close button, got " .. #main_dlg.buttons)
+assert(#env.shown_dialogs == 1, "expected KnuthSettingsDialog opened")
+assert(config_dialog.skip_paint == true, "expected underlying ConfigDialog hidden while sub-panel is open")
 
--- Verify exact 6 editable options (no hyphen_penalty / hyphen_demerits) & formatting
-assert(main_dlg.buttons[1][1].text == "Word-space Limits: tight (−25\u{202F}% / +35\u{202F}%)")
-assert(main_dlg.buttons[2][1].text == "Letter-space Limits: −1% fallback (−1\u{202F}% / +0\u{202F}%)")
-assert(main_dlg.buttons[3][1].text == "Letter-space Smoothness: off", "expected no 'off (off)' duplication, got: " .. main_dlg.buttons[3][1].text)
-assert(main_dlg.buttons[4][1].text == "Fit Tolerance: balanced (100 / 200)")
-assert(main_dlg.buttons[5][1].text == "Line-quality Penalties: balanced (10 / 10000)")
-assert(main_dlg.buttons[6][1].text == "Emergency & Ending: balanced (6\u{202F}% / 33\u{202F}%)")
-assert(main_dlg.buttons[7][1].text == "Close")
+local sub = env.shown_dialogs[1]
+assert(sub.name == "KnuthSettingsDialog")
+assert(sub[1]._type == "BottomContainer", "expected bottom-anchored panel")
+assert(#sub.layout == 6, "expected 6 editable stacked ToggleSwitch rows, got " .. #sub.layout)
 
--- Hold on a main dialog row calls optionsutil.showValues
-main_dlg.buttons[1][1].hold_callback()
-assert(#env.show_values_calls == 1)
-assert(env.show_values_calls[1].option.name == "justification_word_spacing")
-assert(env.show_values_calls[1].prefix == "copt")
-assert(env.show_values_calls[1].document == config_dialog.document)
+-- Verify TitleBar & exact 6 editable ToggleSwitches (no hyphen_penalty / hyphen_demerits)
+local title_bar = sub.dialog_frame[1][1]
+assert(title_bar._type == "TitleBar")
+assert(title_bar.title == "Page-level justification")
+assert(title_bar.with_bottom_line == true)
 
--- 5. Tapping a row with spinbox opens preset picker with presets + Custom…
-main_dlg.buttons[1][1].callback()
-assert(#env.shown_dialogs == 2, "expected preset picker opened")
-local picker_dlg = env.shown_dialogs[2]
-assert(picker_dlg.title == "Word-space Limits")
-assert(#picker_dlg.buttons == 4, "expected 3 presets + Custom…")
-assert(picker_dlg.buttons[1][1].text == "tight (−25\u{202F}% / +35\u{202F}%)")
-assert(picker_dlg.buttons[1][1].checked_func() == true, "expected tight checked")
-assert(picker_dlg.buttons[1][1].no_refresh_checkmark == true)
-assert(picker_dlg.buttons[2][1].checked_func() == false)
-assert(picker_dlg.buttons[4][1].text == "Custom…")
-assert(picker_dlg.buttons[4][1].checked_func() == false)
+local expected_names = {
+    "justification_word_spacing",
+    "justification_letter_spacing",
+    "justification_tracking_smoothness",
+    "justification_tolerance",
+    "justification_line_penalty",
+    "justification_line_limits",
+}
+for i, expected in ipairs(expected_names) do
+    local sw = sub.layout[i][1]
+    assert(sw.name == expected, "row " .. i .. " expected " .. expected .. ", got " .. tostring(sw.name))
+    assert(sw.width == 1236 - 4 - 60, "expected full content width for ToggleSwitch")
+end
 
--- Hold on a preset calls onMakeDefault with human-readable toggle labels
-picker_dlg.buttons[2][1].hold_callback()
+-- Verify toggle labels & `⋮` presence (5 numeric rows have `⋮`, tracking smoothness does not)
+assert(#sub.layout[1][1].toggle == 4 and sub.layout[1][1].toggle[4] == "⋮")
+assert(sub.layout[1][1].position == 1, "expected Word-space Limits initial preset = 1 (tight)")
+assert(#sub.layout[2][1].toggle == 3 and sub.layout[2][1].toggle[3] == "⋮")
+assert(sub.layout[2][1].position == 2, "expected Letter-space Limits initial preset = 2 (−1% fallback)")
+assert(#sub.layout[3][1].toggle == 4 and sub.layout[3][1].toggle[4] == "relaxed")
+assert(sub.layout[3][1].position == 1, "expected Smoothness initial preset = 1 (off)")
+
+-- Verify initial right-aligned value readouts
+assert(sub.value_widgets.justification_word_spacing.text == "−25\u{202F}% / +35\u{202F}%")
+assert(sub.value_widgets.justification_tracking_smoothness.text == "off")
+assert(sub.value_widgets.justification_tolerance.text == "100 / 200")
+assert(sub.value_widgets.justification_line_penalty.text == "10 / 10000")
+assert(sub.value_widgets.justification_line_limits.text == "6\u{202F}% / 33\u{202F}%")
+
+-- 5. 1-tap preset selection updates configurable, fires event, updates value readout live, keeps ConfigDialog hidden
+sub.layout[1][1]:onTapSelect(nil, { mock_pos = 3 }) -- loose ({40, 75})
+env.drainTicks()
+assert(#choice_calls == 1 and choice_calls[1].name == "justification_word_spacing")
+assert(choice_calls[1].value[1] == 40 and choice_calls[1].value[2] == 75)
+assert(#event_calls == 1 and event_calls[1].event == "SetJustificationWordSpacing")
+assert(sub.value_widgets.justification_word_spacing.text == "−40\u{202F}% / +75\u{202F}%", "expected live value label update")
+assert(config_dialog.skip_paint == true, "expected ConfigDialog to stay hidden while tweaking presets")
+
+-- 6. Hold on preset calls config_dialog:onMakeDefault
+sub.layout[1][1]:onHoldSelect(nil, { mock_pos = 2 }) -- balanced
 assert(#default_calls == 1)
 assert(default_calls[1].name == "justification_word_spacing")
 assert(default_calls[1].labels[2] == "balanced")
 assert(default_calls[1].position == 2)
 
--- Tapping a preset closes picker + main, runs onConfigChoose, and reopens main with updated summary
-picker_dlg.buttons[2][1].callback()
-assert(#choose_calls == 1)
-assert(choose_calls[1].name == "justification_word_spacing" and choose_calls[1].position == 2)
-assert(choose_calls[1].event == "SetJustificationWordSpacing")
-env.drainTicks()
-assert(#env.shown_dialogs == 3, "expected refreshed main dialog reopened on tickAfterNext")
-local refreshed_main = env.shown_dialogs[3]
-assert(refreshed_main.buttons[1][1].text == "Word-space Limits: balanced (−33\u{202F}% / +50\u{202F}%)")
-assert(env.notify_sources[1] == "TOGGLE" and env.notify_sources[2] == "RESET")
+-- 7. Hold on label row calls optionsutil.showValues
+local body_rows = sub.dialog_frame[1][2][1]
+local first_label_row = body_rows[1]
+first_label_row:onHoldOptionLabel()
+assert(#env.show_values_calls == 1)
+assert(env.show_values_calls[1].option.name == "justification_word_spacing")
+assert(env.show_values_calls[1].prefix == "copt")
+assert(env.show_values_calls[1].document == config_dialog.document)
 
--- 6. Tapping a row without spinbox (Letter-space Smoothness) has NO Custom… button
-refreshed_main.buttons[3][1].callback()
-local smooth_picker = env.shown_dialogs[4]
-assert(smooth_picker.title == "Letter-space Smoothness")
-assert(#smooth_picker.buttons == 4, "expected 4 presets and no Custom… button")
-assert(smooth_picker.buttons[1][1].text == "off" and smooth_picker.buttons[1][1].checked_func() == true)
-assert(smooth_picker.buttons[3][1].text == "smooth (0.50\u{202F}%)")
+-- 8. Tap outside closes sub-panel and restores ConfigDialog; tap inside does not close
+sub:onTapCloseMenu(nil, { pos = env.Geom:new{ x = 500, y = 1000 } }) -- inside [800..1648]
+assert(#env.closed_dialogs == 0, "expected tap inside panel not to close")
 
--- 7. Custom numeric value formatting & Custom… button delegating to original onConfigMoreChoose
+sub:onTapCloseMenu(nil, { pos = env.Geom:new{ x = 500, y = 200 } }) -- above panel
+assert(#env.closed_dialogs == 1 and env.closed_dialogs[1] == sub)
+assert(config_dialog.skip_paint == nil, "expected ConfigDialog restored on close")
+assert(parent_updates == 1, "expected ConfigDialog:update() called on close")
+
+-- 9. Custom numeric value leaves no preset highlighted, shows numeric readout, and `⋮` hands off to DoubleSpinWidget
 config_dialog.configurable.justification_word_spacing = { 20, 45 }
-config_dialog:onConfigMoreChoose(
-    by_name.line_breaking_mode.values, 1, "line_breaking_mode", "SetLineBreakingMode",
-    3, "Justification", by_name.line_breaking_mode.more_options_param
-)
-local custom_main = env.shown_dialogs[5]
-assert(custom_main.buttons[1][1].text == "Word-space Limits: custom (−20\u{202F}% / +45\u{202F}%)")
+jb_switch:onTapSelect(nil, { mock_pos = 3 })
+local sub2 = env.shown_dialogs[2]
+assert(sub2.layout[1][1].position == nil, "expected no preset highlighted for custom value")
+assert(sub2.value_widgets.justification_word_spacing.text == "−20\u{202F}% / +45\u{202F}%")
 
-custom_main.buttons[1][1].callback()
-local custom_picker = env.shown_dialogs[6]
-assert(custom_picker.buttons[1][1].checked_func() == false)
-assert(custom_picker.buttons[2][1].checked_func() == false)
-assert(custom_picker.buttons[3][1].checked_func() == false)
-assert(custom_picker.buttons[4][1].text == "Custom… (−20\u{202F}% / +45\u{202F}%)")
-assert(custom_picker.buttons[4][1].checked_func() == true)
-
-custom_picker.buttons[4][1].callback()
-assert(#env.orig_more_calls == 2, "expected Custom… to delegate to original ConfigDialog:onConfigMoreChoose")
-local call = env.orig_more_calls[2]
-assert(call.name == "justification_word_spacing")
-assert(call.event == "SetJustificationWordSpacing")
-assert(call.more_options_param.show_true_value_func == by_name.justification_word_spacing.show_true_value_func)
+-- Tap `⋮` on Word-space Limits row inside sub-panel
+sub2.layout[1][1]:onTapSelect(nil, { mock_pos = 4 })
+assert(sub2._handing_off == true)
+assert(env.closed_dialogs[#env.closed_dialogs] == sub2)
+assert(config_dialog.skip_paint == true, "expected ConfigDialog to remain hidden during handoff to DoubleSpinWidget")
+assert(#env.orig_more_calls == 2, "expected orig_onConfigMoreChoose called for DoubleSpinWidget")
+local spin_call = env.orig_more_calls[2]
+assert(spin_call.name == "justification_word_spacing")
+assert(spin_call.event == "SetJustificationWordSpacing")
+assert(spin_call.more_options_param.show_true_value_func == by_name.justification_word_spacing.show_true_value_func)
 env.drainTicks()
-
--- 8. Close button closes the main dialog
-custom_main.buttons[7][1].callback()
-assert(env.closed_dialogs[#env.closed_dialogs] == custom_main)
+assert(env.notify_sources[#env.notify_sources - 1] == "MORE" and env.notify_sources[#env.notify_sources] == "RESET")
 
 print("test_knuth_compact_menu: OK")

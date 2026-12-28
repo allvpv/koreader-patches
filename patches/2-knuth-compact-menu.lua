@@ -10,23 +10,43 @@ to a single `Justification  [ greedy | page-level | ⋮ ]` row:
     while keeping them registered for Configurable, `.sdr` metadata, defaults,
     and profiles.
   - Dims and disables `⋮` when `greedy` mode is active.
-  - Tapping `⋮` in `page-level` mode opens a `ButtonDialog` listing the editable
-    page-level justification settings (skipping locked no-op options), with
-    preset pickers, hold-for-help, hold-to-set-default, and `Custom…` numeric
-    spinboxes via KOReader's built-in `ConfigDialog:onConfigMoreChoose`.
+  - Tapping `⋮` in `page-level` mode opens a bottom-anchored sub-panel with a
+    `TitleBar` and stacked full-width native `ToggleSwitch` controls for the 6
+    editable settings (skipping locked no-op options):
+      * 1-tap preset switching with live page updates above the panel
+      * subtle right-aligned current value readout on each label line
+      * hold label row for help / current & default values
+      * hold preset to set as default
+      * tap `⋮` on any row for KOReader's built-in `DoubleSpinWidget`
 
 Safe no-op on stock KOReader builds without `line_breaking_mode`.
 --]]
 
-local ButtonDialog = require("ui/widget/buttondialog")
+local Blitbuffer = require("ffi/blitbuffer")
+local BottomContainer = require("ui/widget/container/bottomcontainer")
 local ConfigDialog = require("ui/widget/configdialog")
 local CreOptions = require("ui/data/creoptions")
+local Device = require("device")
+local FocusManager = require("ui/widget/focusmanager")
+local Font = require("ui/font")
+local FrameContainer = require("ui/widget/container/framecontainer")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local LeftContainer = require("ui/widget/container/leftcontainer")
 local Notification = require("ui/widget/notification")
+local OverlapGroup = require("ui/widget/overlapgroup")
+local RightContainer = require("ui/widget/container/rightcontainer")
+local Size = require("ui/size")
+local TextWidget = require("ui/widget/textwidget")
+local TitleBar = require("ui/widget/titlebar")
 local ToggleSwitch = require("ui/widget/toggleswitch")
 local UIManager = require("ui/uimanager")
+local VerticalGroup = require("ui/widget/verticalgroup")
+local VerticalSpan = require("ui/widget/verticalspan")
 local optionsutil = require("ui/data/optionsutil")
-local T = require("ffi/util").template
 local _ = require("gettext")
+local Screen = Device.screen
 
 -- Find `line_breaking_mode` and collect `justification_*` options in CreOptions.
 local line_breaking_opt
@@ -98,9 +118,17 @@ local function findActivePreset(option, current)
     return nil
 end
 
+local function getCurrentValue(option, configurable)
+    local current = configurable[option.name]
+    if current == nil then
+        return option.default_value
+    end
+    return current
+end
+
 local function formatValue(option, value)
     if value == nil then
-        return nil
+        return ""
     end
     if option.show_true_value_func then
         return option.show_true_value_func(value)
@@ -111,180 +139,302 @@ local function formatValue(option, value)
     return tostring(value)
 end
 
-local function formatPresetText(option, idx)
-    local label = option.toggle[idx]
-    local formatted = option.values and formatValue(option, option.values[idx])
-    if formatted and formatted ~= "" and formatted ~= label then
-        return T("%1 (%2)", label, formatted)
-    end
-    return label
-end
-
-local function getCurrentValue(option, configurable)
-    local current = configurable[option.name]
-    if current == nil then
-        return option.default_value
-    end
-    return current
-end
-
-local function formatRowSummary(option, configurable)
-    local current = getCurrentValue(option, configurable)
-    local active_idx = findActivePreset(option, current)
-    local value_text
-    if active_idx then
-        value_text = formatPresetText(option, active_idx)
-    else
-        local formatted = formatValue(option, current)
-        value_text = formatted and T(_("custom (%1)"), formatted) or _("custom")
-    end
-    return T("%1: %2", option.name_text, value_text)
-end
-
 local orig_onConfigMoreChoose = ConfigDialog.onConfigMoreChoose
-local openKnuthDialog
 
-local function openPresetPicker(config_dialog, main_dialog, option)
-    local current = getCurrentValue(option, config_dialog.configurable)
-    local active_idx = findActivePreset(option, current)
-    local buttons = {}
-    local picker_dialog
+local KnuthSettingsDialog = FocusManager:extend{
+    name = "KnuthSettingsDialog",
+    config_dialog = nil,
+}
 
-    if option.toggle then
-        for i = 1, #option.toggle do
-            table.insert(buttons, {
-                {
-                    text = formatPresetText(option, i),
-                    align = "left",
-                    checked_func = function()
-                        return i == active_idx
-                    end,
-                    no_refresh_checkmark = true,
-                    callback = function()
-                        UIManager:close(picker_dialog)
-                        UIManager:close(main_dialog)
-                        Notification:setNotifySource(Notification.SOURCE_BOTTOM_MENU_TOGGLE)
-                        config_dialog:onConfigChoose(
-                            option.values,
-                            option.name,
-                            option.event,
-                            option.args,
-                            i,
-                            option.hide_on_apply
-                        )
-                        UIManager:tickAfterNext(function()
-                            Notification:resetNotifySource()
-                            openKnuthDialog(config_dialog)
-                        end)
-                    end,
-                    hold_callback = function()
-                        config_dialog:onMakeDefault(
-                            option.name,
-                            option.name_text,
-                            option.values or option.args,
-                            option.toggle,
-                            i
-                        )
+function KnuthSettingsDialog:init()
+    self.layout = {}
+    self.value_widgets = {}
+    self.options_by_name = {}
+    self._handing_off = false
+
+    local screen_w = Screen:getWidth()
+    local screen_h = Screen:getHeight()
+    local border_size = Size.border.default
+    local panel_width = screen_w - 2 * border_size
+    local h_padding = Size.padding.fullscreen
+    local content_width = panel_width - 2 * h_padding
+    local toggle_height = Screen:scaleBySize(30)
+    local label_toggle_gap = Screen:scaleBySize(3)
+    local row_gap = Screen:scaleBySize(11)
+    local name_face = Font:getFace("cfont", 18)
+    local value_face = Font:getFace("cfont", 15)
+
+    local title_bar = TitleBar:new{
+        width = panel_width,
+        align = "left",
+        title = _("Page-level justification"),
+        title_h_padding = h_padding,
+        with_bottom_line = true,
+        close_callback = function()
+            self:onClose()
+        end,
+        show_parent = self,
+    }
+
+    local rows = VerticalGroup:new{
+        align = "left",
+    }
+
+    for idx, opt in ipairs(knuth_options) do
+        self.options_by_name[opt.name] = opt
+        local current = getCurrentValue(opt, self.config_dialog.configurable)
+        local active_idx = findActivePreset(opt, current)
+
+        local name_widget = TextWidget:new{
+            text = opt.name_text,
+            face = name_face,
+            bold = false,
+            fgcolor = Blitbuffer.COLOR_BLACK,
+            max_width = math.floor(content_width * 0.65),
+        }
+        local value_widget = TextWidget:new{
+            text = formatValue(opt, current),
+            face = value_face,
+            bold = false,
+            fgcolor = Blitbuffer.COLOR_DARK_GRAY,
+            max_width = math.floor(content_width * 0.35),
+        }
+        self.value_widgets[opt.name] = value_widget
+
+        local label_h = math.max(name_widget:getSize().h, value_widget:getSize().h)
+        local label_dimen = Geom:new{ w = content_width, h = label_h }
+        local label_row = InputContainer:new{
+            dimen = label_dimen,
+            OverlapGroup:new{
+                dimen = label_dimen:copy(),
+                LeftContainer:new{
+                    dimen = label_dimen:copy(),
+                    name_widget,
+                },
+                RightContainer:new{
+                    dimen = label_dimen:copy(),
+                    value_widget,
+                },
+            },
+        }
+        label_row.ges_events = {
+            HoldOptionLabel = {
+                GestureRange:new{
+                    ges = "hold",
+                    range = function()
+                        return label_row.dimen
                     end,
                 },
-            })
+            },
+        }
+        label_row.onHoldOptionLabel = function()
+            optionsutil.showValues(
+                self.config_dialog.configurable,
+                opt,
+                self.config_dialog.config_options and self.config_dialog.config_options.prefix or "copt",
+                self.config_dialog.document
+            )
+            return true
         end
-    end
 
-    if option.more_options_param then
-        local custom_text = _("Custom…")
-        if active_idx == nil then
-            local formatted = formatValue(option, current)
-            if formatted and formatted ~= "" then
-                custom_text = T(_("Custom… (%1)"), formatted)
+        local toggle = {}
+        if opt.toggle then
+            for i = 1, #opt.toggle do
+                toggle[i] = opt.toggle[i]
             end
         end
-        table.insert(buttons, {
-            {
-                text = custom_text,
-                align = "left",
-                checked_func = function()
-                    return active_idx == nil
-                end,
-                no_refresh_checkmark = true,
-                callback = function()
-                    UIManager:close(picker_dialog)
-                    UIManager:close(main_dialog)
-                    if option.show_true_value_func and not option.more_options_param.show_true_value_func then
-                        option.more_options_param.show_true_value_func = option.show_true_value_func
-                    end
-                    Notification:setNotifySource(Notification.SOURCE_BOTTOM_MENU_MORE)
-                    orig_onConfigMoreChoose(
-                        config_dialog,
-                        option.values,
-                        option.default_value,
-                        option.name,
-                        option.event,
-                        nil,
-                        option.name_text,
-                        option.more_options_param
-                    )
-                    UIManager:tickAfterNext(function()
-                        Notification:resetNotifySource()
-                    end)
-                end,
-            },
-        })
+        if opt.more_options and opt.more_options_param then
+            table.insert(toggle, "⋮")
+        end
+
+        local switch = ToggleSwitch:new{
+            width = content_width,
+            height = toggle_height,
+            font_face = "cfont",
+            font_size = 16,
+            name = opt.name,
+            name_text = opt.name_text,
+            toggle = toggle,
+            alternate = opt.alternate,
+            values = opt.values,
+            args = opt.args,
+            event = opt.event,
+            hide_on_apply = opt.hide_on_apply,
+            config = self,
+            enabled = true,
+            row_count = 1,
+            callback = function(pos)
+                if toggle[pos] == "⋮" then
+                    self:openCustomSpinWidget(opt)
+                end
+            end,
+        }
+        switch:setPosition(active_idx)
+        table.insert(self.layout, { switch })
+
+        table.insert(rows, label_row)
+        table.insert(rows, VerticalSpan:new{ width = label_toggle_gap })
+        table.insert(rows, switch)
+        if idx < #knuth_options then
+            table.insert(rows, VerticalSpan:new{ width = row_gap })
+        end
     end
 
-    picker_dialog = ButtonDialog:new{
-        title = option.name_text,
-        title_align = "center",
-        use_info_style = false,
-        width_factor = 0.8,
-        buttons = buttons,
+    local body = FrameContainer:new{
+        bordersize = 0,
+        padding_left = h_padding,
+        padding_right = h_padding,
+        padding_top = Size.padding.default,
+        padding_bottom = Size.padding.large,
+        rows,
     }
-    UIManager:show(picker_dialog)
+
+    self.dialog_frame = FrameContainer:new{
+        background = Blitbuffer.COLOR_WHITE,
+        bordersize = border_size,
+        padding = 0,
+        VerticalGroup:new{
+            align = "center",
+            title_bar,
+            body,
+        },
+    }
+
+    self[1] = BottomContainer:new{
+        dimen = Screen:getSize(),
+        self.dialog_frame,
+    }
+
+    if Device:isTouchDevice() then
+        local screen_range = Geom:new{ x = 0, y = 0, w = screen_w, h = screen_h }
+        self.ges_events.TapCloseMenu = {
+            GestureRange:new{
+                ges = "tap",
+                range = screen_range,
+            },
+        }
+        self.ges_events.SwipeCloseMenu = {
+            GestureRange:new{
+                ges = "swipe",
+                range = screen_range,
+            },
+        }
+    end
+    if Device:hasKeys() and Device.input and Device.input.group and Device.input.group.Back then
+        self.key_events.Close = { { Device.input.group.Back } }
+    end
 end
 
-openKnuthDialog = function(config_dialog)
+function KnuthSettingsDialog:updateValueLabel(name)
+    local widget = self.value_widgets[name]
+    local opt = self.options_by_name[name]
+    if widget and opt then
+        local current = getCurrentValue(opt, self.config_dialog.configurable)
+        widget:setText(formatValue(opt, current))
+    end
+end
+
+function KnuthSettingsDialog:onConfigChoose(values, name, event, args, position)
+    UIManager:tickAfterNext(function()
+        if values then
+            self.config_dialog:onConfigChoice(name, values[position])
+        end
+        if event then
+            args = args or {}
+            self.config_dialog:onConfigEvent(event, args[position])
+        end
+        self:updateValueLabel(name)
+        UIManager:setDirty(self, function()
+            return "ui", self.dialog_frame.dimen
+        end)
+    end)
+end
+
+function KnuthSettingsDialog:onMakeDefault(name, name_text, values, labels, position)
+    self.config_dialog:onMakeDefault(name, name_text, values, labels, position)
+end
+
+function KnuthSettingsDialog:openCustomSpinWidget(opt)
+    self._handing_off = true
+    UIManager:close(self)
+    if opt.show_true_value_func and not opt.more_options_param.show_true_value_func then
+        opt.more_options_param.show_true_value_func = opt.show_true_value_func
+    end
+    Notification:setNotifySource(Notification.SOURCE_BOTTOM_MENU_MORE)
+    orig_onConfigMoreChoose(
+        self.config_dialog,
+        opt.values,
+        opt.default_value,
+        opt.name,
+        opt.event,
+        nil,
+        opt.name_text,
+        opt.more_options_param
+    )
+    UIManager:tickAfterNext(function()
+        Notification:resetNotifySource()
+    end)
+end
+
+function KnuthSettingsDialog:onShow()
+    local parent_dimen = self.config_dialog.dialog_frame and self.config_dialog.dialog_frame.dimen
+    UIManager:setDirty("all", function()
+        local dimen = self.dialog_frame.dimen
+        if parent_dimen and dimen and dimen.combine then
+            dimen = dimen:combine(parent_dimen)
+        end
+        return "ui", dimen
+    end)
+end
+
+function KnuthSettingsDialog:onCloseWidget()
+    if self._handing_off then
+        UIManager:setDirty("all", function()
+            return "partial", self.dialog_frame.dimen
+        end)
+        return
+    end
+    self.config_dialog.skip_paint = nil
+    if self.config_dialog.update then
+        self.config_dialog:update()
+    end
+    local parent_dimen = self.config_dialog.dialog_frame and self.config_dialog.dialog_frame.dimen
+    UIManager:setDirty("all", function()
+        local dimen = self.dialog_frame.dimen
+        if parent_dimen and dimen and dimen.combine then
+            dimen = dimen:combine(parent_dimen)
+        end
+        return "ui", dimen
+    end)
+end
+
+function KnuthSettingsDialog:onClose()
+    UIManager:close(self)
+    return true
+end
+
+function KnuthSettingsDialog:onTapCloseMenu(_, ges_ev)
+    if ges_ev.pos:notIntersectWith(self.dialog_frame.dimen) then
+        self:onClose()
+    end
+    return true
+end
+
+function KnuthSettingsDialog:onSwipeCloseMenu(_, ges_ev)
+    if ges_ev.direction == "south" and ges_ev.pos:intersectWith(self.dialog_frame.dimen) then
+        self:onClose()
+        return true
+    end
+end
+
+local function openKnuthDialog(config_dialog)
     if not config_dialog or not config_dialog.configurable or config_dialog.configurable.line_breaking_mode ~= 1 then
         return
     end
-    local buttons = {}
-    local main_dialog
-
-    for _, opt in ipairs(knuth_options) do
-        table.insert(buttons, {
-            {
-                text = formatRowSummary(opt, config_dialog.configurable),
-                align = "left",
-                callback = function()
-                    openPresetPicker(config_dialog, main_dialog, opt)
-                end,
-                hold_callback = function()
-                    optionsutil.showValues(
-                        config_dialog.configurable,
-                        opt,
-                        config_dialog.config_options and config_dialog.config_options.prefix or "copt",
-                        config_dialog.document
-                    )
-                end,
-            },
-        })
-    end
-
-    table.insert(buttons, {
-        {
-            text = _("Close"),
-            callback = function()
-                UIManager:close(main_dialog)
-            end,
-        },
+    config_dialog.skip_paint = true
+    UIManager:show(KnuthSettingsDialog:new{
+        config_dialog = config_dialog,
     })
-
-    main_dialog = ButtonDialog:new{
-        title = _("Page-level justification"),
-        title_align = "center",
-        use_info_style = false,
-        buttons = buttons,
-    }
-    UIManager:show(main_dialog)
 end
 
 -- Update `line_breaking_mode` in CreOptions: shorter label + `⋮` button.
