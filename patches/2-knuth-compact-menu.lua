@@ -148,9 +148,11 @@ local KnuthSettingsDialog = FocusManager:extend{
 
 function KnuthSettingsDialog:init()
     self.layout = {}
+    self.switches = {}
     self.value_widgets = {}
     self.options_by_name = {}
-    self._handing_off = false
+    self.configurable = self.config_dialog.configurable
+    self.config_options = self.config_dialog.config_options
 
     local screen_w = Screen:getWidth()
     local screen_h = Screen:getHeight()
@@ -182,7 +184,7 @@ function KnuthSettingsDialog:init()
 
     for idx, opt in ipairs(knuth_options) do
         self.options_by_name[opt.name] = opt
-        local current = getCurrentValue(opt, self.config_dialog.configurable)
+        local current = getCurrentValue(opt, self.configurable)
         local active_idx = findActivePreset(opt, current)
 
         local name_widget = TextWidget:new{
@@ -229,9 +231,9 @@ function KnuthSettingsDialog:init()
         }
         label_row.onHoldOptionLabel = function()
             optionsutil.showValues(
-                self.config_dialog.configurable,
+                self.configurable,
                 opt,
-                self.config_dialog.config_options and self.config_dialog.config_options.prefix or "copt",
+                self.config_options and self.config_options.prefix or "copt",
                 self.config_dialog.document
             )
             return true
@@ -270,6 +272,7 @@ function KnuthSettingsDialog:init()
             end,
         }
         switch:setPosition(active_idx)
+        self.switches[opt.name] = switch
         table.insert(self.layout, { switch })
 
         table.insert(rows, label_row)
@@ -329,19 +332,48 @@ function KnuthSettingsDialog:updateValueLabel(name)
     local widget = self.value_widgets[name]
     local opt = self.options_by_name[name]
     if widget and opt then
-        local current = getCurrentValue(opt, self.config_dialog.configurable)
+        local current = getCurrentValue(opt, self.configurable)
         widget:setText(formatValue(opt, current))
     end
+end
+
+function KnuthSettingsDialog:update()
+    for _, opt in ipairs(knuth_options) do
+        local current = getCurrentValue(opt, self.configurable)
+        local switch = self.switches[opt.name]
+        if switch then
+            switch:setPosition(findActivePreset(opt, current))
+        end
+        local widget = self.value_widgets[opt.name]
+        if widget then
+            widget:setText(formatValue(opt, current))
+        end
+    end
+end
+
+function KnuthSettingsDialog:onConfigChoice(option_name, option_value)
+    return self.config_dialog:onConfigChoice(option_name, option_value)
+end
+
+function KnuthSettingsDialog:onConfigEvent(option_event, option_arg, when_applied_callback)
+    return self.config_dialog:onConfigEvent(option_event, option_arg, when_applied_callback)
+end
+
+function KnuthSettingsDialog:findOptionByName(name)
+    if self.config_dialog.findOptionByName then
+        return self.config_dialog:findOptionByName(name)
+    end
+    return self.options_by_name[name]
 end
 
 function KnuthSettingsDialog:onConfigChoose(values, name, event, args, position)
     UIManager:tickAfterNext(function()
         if values then
-            self.config_dialog:onConfigChoice(name, values[position])
+            self:onConfigChoice(name, values[position])
         end
         if event then
             args = args or {}
-            self.config_dialog:onConfigEvent(event, args[position])
+            self:onConfigEvent(event, args[position])
         end
         self:updateValueLabel(name)
         UIManager:setDirty(self, function()
@@ -355,14 +387,16 @@ function KnuthSettingsDialog:onMakeDefault(name, name_text, values, labels, posi
 end
 
 function KnuthSettingsDialog:openCustomSpinWidget(opt)
-    self._handing_off = true
-    UIManager:close(self)
+    local switch = self.switches[opt.name]
+    if switch then
+        switch.position = findActivePreset(opt, getCurrentValue(opt, self.configurable))
+    end
     if opt.show_true_value_func and not opt.more_options_param.show_true_value_func then
         opt.more_options_param.show_true_value_func = opt.show_true_value_func
     end
     Notification:setNotifySource(Notification.SOURCE_BOTTOM_MENU_MORE)
     orig_onConfigMoreChoose(
-        self.config_dialog,
+        self,
         opt.values,
         opt.default_value,
         opt.name,
@@ -388,12 +422,6 @@ function KnuthSettingsDialog:onShow()
 end
 
 function KnuthSettingsDialog:onCloseWidget()
-    if self._handing_off then
-        UIManager:setDirty("all", function()
-            return "partial", self.dialog_frame.dimen
-        end)
-        return
-    end
     self.config_dialog.skip_paint = nil
     if self.config_dialog.update then
         self.config_dialog:update()

@@ -141,6 +141,7 @@ local function makeMocks(with_knuth)
     local ConfigDialog = {}
     function ConfigDialog:onConfigMoreChoose(values, default_value_orig, name, event, args, name_text, more_options_param)
         table.insert(orig_more_calls, {
+            target = self,
             values = values,
             default_value_orig = default_value_orig,
             name = name,
@@ -624,7 +625,9 @@ assert(#env.closed_dialogs == 1 and env.closed_dialogs[1] == sub)
 assert(config_dialog.skip_paint == nil, "expected ConfigDialog restored on close")
 assert(parent_updates == 1, "expected ConfigDialog:update() called on close")
 
--- 9. Custom numeric value leaves no preset highlighted, shows numeric readout, and `⋮` hands off to DoubleSpinWidget
+-- 9. Custom numeric value leaves no preset highlighted, shows numeric readout,
+--    and `⋮` runs orig_onConfigMoreChoose on KnuthSettingsDialog itself so closing
+--    DoubleSpinWidget returns to Page-level justification (not the Aa bar).
 config_dialog.configurable.justification_word_spacing = { 20, 45 }
 jb_switch:onTapSelect(nil, { mock_pos = 3 })
 local sub2 = env.shown_dialogs[2]
@@ -632,16 +635,32 @@ assert(sub2.layout[1][1].position == nil, "expected no preset highlighted for cu
 assert(sub2.value_widgets.justification_word_spacing.text == "−20\u{202F}% / +45\u{202F}%")
 
 -- Tap `⋮` on Word-space Limits row inside sub-panel
+local closed_before = #env.closed_dialogs
 sub2.layout[1][1]:onTapSelect(nil, { mock_pos = 4 })
-assert(sub2._handing_off == true)
-assert(env.closed_dialogs[#env.closed_dialogs] == sub2)
-assert(config_dialog.skip_paint == true, "expected ConfigDialog to remain hidden during handoff to DoubleSpinWidget")
+assert(#env.closed_dialogs == closed_before, "expected KnuthSettingsDialog NOT closed when opening DoubleSpinWidget")
+assert(sub2.layout[1][1].position == nil, "expected switch.position restored (not stuck on 4 = `⋮`)")
+assert(config_dialog.skip_paint == true, "expected Aa ConfigDialog to remain hidden")
 assert(#env.orig_more_calls == 2, "expected orig_onConfigMoreChoose called for DoubleSpinWidget")
 local spin_call = env.orig_more_calls[2]
+assert(spin_call.target == sub2, "expected orig_onConfigMoreChoose to target KnuthSettingsDialog")
 assert(spin_call.name == "justification_word_spacing")
 assert(spin_call.event == "SetJustificationWordSpacing")
 assert(spin_call.more_options_param.show_true_value_func == by_name.justification_word_spacing.show_true_value_func)
 env.drainTicks()
 assert(env.notify_sources[#env.notify_sources - 1] == "MORE" and env.notify_sources[#env.notify_sources] == "RESET")
+
+-- Simulate DoubleSpinWidget Apply (back to balanced preset {33, 50}) & Close
+spin_call.target.skip_paint = true
+spin_call.target:onConfigChoice("justification_word_spacing", { 33, 50 })
+spin_call.target:onConfigEvent("SetJustificationWordSpacing", { 33, 50 })
+spin_call.target:update()
+spin_call.target.skip_paint = nil
+assert(sub2.layout[1][1].position == 2, "expected preset highlight updated after DoubleSpinWidget Apply")
+assert(sub2.value_widgets.justification_word_spacing.text == "−33\u{202F}% / +50\u{202F}%")
+assert(config_dialog.skip_paint == true, "expected Aa bar still hidden until Page-level justification closes")
+
+-- Closing Page-level justification finally restores Aa bar
+sub2:onClose()
+assert(config_dialog.skip_paint == nil, "expected Aa bar restored when Page-level justification closes")
 
 print("test_knuth_compact_menu: OK")
