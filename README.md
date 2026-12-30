@@ -15,8 +15,9 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 
 | Plugin | Path | What it does |
 |---|---|---|
-| **Patch sync** | [`plugins/patchsync.koplugin/`](plugins/patchsync.koplugin/) | Adds a **Patch sync** menu in KOReader (**Tools → More tools → Patch sync**) and a gesture action (**Patch sync: pull now**) to pull `patches/` and `plugins/` from any GitHub repo and branch over Wi-Fi, syntax-checks every Lua file before writing, preserves `.lua.disabled` state, and never touches unrelated local patches or plugins. |
+| **Patch sync** | [`plugins/patchsync.koplugin/`](plugins/patchsync.koplugin/) | Adds a **Patch sync** menu in KOReader (**Tools → More tools → Patch sync**) and a gesture action (**Patch sync: pull now**) to pull `patches/`, `plugins/`, and external release-zip plugins listed in [`plugins/bundles.json`](plugins/bundles.json) (SHA-256 verified, atomically extracted) from any GitHub repo and branch over Wi-Fi. Syntax-checks Lua files before writing, preserves `.lua.disabled` state, and never touches unrelated local patches or plugins. |
 | **LiveLight** *(vendored, `v1.2.0`)* | [`plugins/livelight.koplugin/`](plugins/livelight.koplugin/) | Vendored from [ironicsans/livelight.koplugin](https://github.com/ironicsans/livelight.koplugin) (AGPL-3.0). Turns left/right edge vertical drags into continuous real-time brightness and warmth sliders instead of KOReader's lift-to-apply swipes. Configurable per edge under **Settings → Taps and gestures → LiveLight**. |
+| **ZenOS** *(release bundle, `v4.4.2`)* | [`plugins/bundles.json`](plugins/bundles.json) | Clean, minimal UI overhaul from [xZenLabs/zen-os](https://github.com/xZenLabs/zen-os) — dedicated Home screen, revamped Library, pull-down Quick Controls panel, unified settings (Zen Mode), and reader upgrades. Pulled directly from the official GitHub Release zip (SHA-256 verified) via `patchsync` without bloating this repo. |
 
 ### User Patches (`patches/`)
 

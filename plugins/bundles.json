@@ -1,0 +1,7 @@
+{
+  "zenos.koplugin": {
+    "url": "https://github.com/xZenLabs/zen-os/releases/download/v4.4.2/zenos.koplugin.zip",
+    "version": "v4.4.2",
+    "sha256": "a1977c2df40ab3e9e783ced36da465dbe25c9f48a2f7438d22a9ced41a615320"
+  }
+}

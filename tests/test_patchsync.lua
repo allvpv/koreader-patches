@@ -77,6 +77,82 @@ package.loaded["ffi/util"] = {
         local args = { ... }
         return (fmt:gsub("%%(%d+)", function(n) return tostring(args[tonumber(n)]) end))
     end,
+    purgeDir = function(dir)
+        return os.execute("rm -rf '" .. dir .. "'") == 0
+    end,
+}
+package.loaded["ffi/sha2"] = {
+    sha256 = function()
+        local chunks = {}
+        return function(chunk)
+            if chunk then
+                chunks[#chunks + 1] = chunk
+            else
+                local data = table.concat(chunks)
+                local p = tmpdir .. "/.mock_sha_input"
+                local fh = assert(io.open(p, "wb"))
+                fh:write(data)
+                fh:close()
+                local pipe = assert(io.popen("sha256sum '" .. p .. "'"))
+                local out = pipe:read("*a")
+                pipe:close()
+                os.remove(p)
+                return out:match("^([0-9a-f]+)")
+            end
+        end
+    end,
+}
+package.loaded["ffi/archiver"] = {
+    Reader = (function()
+        local R = {}
+        function R:new()
+            return setmetatable({ err = nil }, { __index = self })
+        end
+        function R:open(path)
+            local fh = io.open(path, "rb")
+            if not fh then
+                self.err = "open failed"
+                return nil
+            end
+            local raw = fh:read("*a")
+            fh:close()
+            local fn, lerr = loadstring(raw)
+            if not fn then
+                self.err = "corrupt archive: " .. tostring(lerr)
+                return nil
+            end
+            self._entries = fn()
+            self._by_path = {}
+            for _, e in ipairs(self._entries) do
+                self._by_path[e.path] = e
+            end
+            return true
+        end
+        function R:iterate()
+            local i = 0
+            return function()
+                i = i + 1
+                return self._entries[i]
+            end
+        end
+        function R:extractToPath(key, dest)
+            local e = self._by_path[key]
+            if not e then
+                self.err = "missing entry"
+                return false
+            end
+            local fh = io.open(dest, "wb")
+            if not fh then
+                self.err = "cannot write " .. dest
+                return false
+            end
+            fh:write(e.content or "")
+            fh:close()
+            return true
+        end
+        function R:close() end
+        return R
+    end)(),
 }
 package.loaded["socket"] = {
     skip = function(_, _, ...) return ... end,
@@ -104,7 +180,8 @@ package.loaded["socket.http"] = {
         if resp.body then
             req.sink(resp.body)
         end
-        return 1, resp.code or 200, {}, resp.status or "200 OK"
+        req.sink(nil)
+        return 1, resp.code or 200, resp.headers or {}, resp.status or "200 OK"
     end,
 }
 package.loaded["util"] = {
@@ -272,5 +349,179 @@ assert(not file_exists(tmpdir .. "/patches/2-screensaver-progress-bar.lua"), "Te
 assert(file_exists(tmpdir .. "/plugins/patchsync.koplugin/main.lua"), "patchsync protected from self-deletion")
 assert(file_exists(manual_patch), "Manual patch still untouched")
 
+-- Helper to serialize mock archive payloads and compute their real SHA-256
+local function make_mock_archive(entries)
+    local parts = { "return {" }
+    for _, e in ipairs(entries) do
+        parts[#parts + 1] = string.format(
+            "{path=%q,mode=%q,content=%q},",
+            e.path, e.mode, e.content or ""
+        )
+    end
+    parts[#parts + 1] = "}"
+    local payload = table.concat(parts)
+    local h = package.loaded["ffi/sha2"].sha256()
+    h(payload)
+    return payload, h()
+end
+
+-- Seed an unmanaged manual plugin that patchsync must NEVER remove
+os.execute("mkdir -p '" .. tmpdir .. "/plugins/readest.koplugin'")
+local manual_plugin_meta = tmpdir .. "/plugins/readest.koplugin/_meta.lua"
+do
+    local mf = assert(io.open(manual_plugin_meta, "wb"))
+    mf:write("return { name = 'readest' }\n")
+    mf:close()
+end
+
+-- Test 6: Bundle install via HTTPS 302 redirect + SHA-256 verification + fast-path skip
+local zenos_v1_payload, zenos_v1_sha = make_mock_archive({
+    { path = "zenos.koplugin/", mode = "directory" },
+    { path = "zenos.koplugin/_meta.lua", mode = "file", content = "return { name = 'zenos', version = '4.4.2' }\n" },
+    { path = "zenos.koplugin/main.lua", mode = "file", content = "return { v = 1 }\n" },
+    { path = "zenos.koplugin/modules/old_only.lua", mode = "file", content = "return 'old'\n" },
+})
+local sha_b1 = "5555555555555555555555555555555555555555"
+ps.config:saveSetting("branch", "testing")
+http_responses["https://api.github.com/repos/allvpv/koreader-patches/git/ref/heads/testing"] = {
+    body = '{"object":{"sha":"' .. sha_b1 .. '"}}',
+}
+http_responses["https://api.github.com/repos/allvpv/koreader-patches/git/trees/" .. sha_b1 .. "?recursive=1"] = {
+    body = '{"truncated":false,"tree":['
+        .. '{"path":"patches/2-dict-exact-match-first.lua","type":"blob","sha":"d2"},'
+        .. '{"path":"plugins/bundles.json","type":"blob","sha":"b1"}'
+        .. ']}',
+}
+http_responses["https://raw.githubusercontent.com/allvpv/koreader-patches/" .. sha_b1 .. "/plugins/bundles.json"] = {
+    body = '{"zenos.koplugin":{"url":"https://github.com/xZenLabs/zen-os/releases/download/v4.4.2/zenos.koplugin.zip","version":"v4.4.2","sha256":"' .. zenos_v1_sha .. '"}}',
+}
+http_responses["https://github.com/xZenLabs/zen-os/releases/download/v4.4.2/zenos.koplugin.zip"] = {
+    code = 302,
+    headers = { location = "https://objects.githubusercontent.com/zenos-v4.4.2.zip" },
+    body = "<html>redirect</html>",
+}
+http_responses["https://objects.githubusercontent.com/zenos-v4.4.2.zip"] = {
+    code = 200,
+    body = zenos_v1_payload,
+}
+
+local status_msgs = {}
+http_calls = {}
+res, err = ps:runSync(function(m) status_msgs[#status_msgs + 1] = m end)
+assert(res and not err, "Test 6 failed: " .. tostring(err))
+assert(res.added == 1 and res.updated == 0 and res.removed == 0, "Test 6 expected 1 bundle added")
+assert(read_file(tmpdir .. "/plugins/zenos.koplugin/_meta.lua"):find("4.4.2", 1, true))
+assert(read_file(tmpdir .. "/plugins/zenos.koplugin/modules/old_only.lua") == "return 'old'\n")
+assert(not file_exists(tmpdir .. "/plugins/.patchsync_tmp_zenos.koplugin.zip"), "Temp zip cleaned up")
+assert(#status_msgs == 2, "Expected download + extract status updates, got " .. tostring(#status_msgs))
+
+-- Subsequent sync at same commit is a 1-call no-op (does NOT re-download 5 MB bundle)
+http_calls = {}
+res, err = ps:runSync()
+assert(res and res.up_to_date and #http_calls == 1, "Test 6b expected 1-call no-op, got " .. tostring(#http_calls))
+
+-- Test 7: Upgrading from old patchsync (missing schema_version at same commit_sha) STILL installs bundles
+os.execute("rm -rf '" .. tmpdir .. "/plugins/zenos.koplugin'")
+ps.state:saveSetting("schema_version", nil)
+ps.state:saveSetting("bundles", nil)
+http_calls = {}
+res, err = ps:runSync()
+assert(res and not err and res.added == 1, "Test 7 failed: expected bundle install after schema upgrade")
+assert(file_exists(tmpdir .. "/plugins/zenos.koplugin/_meta.lua"))
+
+-- Test 8: Bundle upgrade atomically replaces folder and removes stale files from old version
+local zenos_v2_payload, zenos_v2_sha = make_mock_archive({
+    { path = "zenos.koplugin/", mode = "directory" },
+    { path = "zenos.koplugin/_meta.lua", mode = "file", content = "return { name = 'zenos', version = '4.5.0' }\n" },
+    { path = "zenos.koplugin/main.lua", mode = "file", content = "return { v = 2 }\n" },
+})
+local sha_b2 = "6666666666666666666666666666666666666666"
+http_responses["https://api.github.com/repos/allvpv/koreader-patches/git/ref/heads/testing"] = {
+    body = '{"object":{"sha":"' .. sha_b2 .. '"}}',
+}
+http_responses["https://api.github.com/repos/allvpv/koreader-patches/git/trees/" .. sha_b2 .. "?recursive=1"] = {
+    body = '{"truncated":false,"tree":['
+        .. '{"path":"patches/2-dict-exact-match-first.lua","type":"blob","sha":"d2"},'
+        .. '{"path":"plugins/bundles.json","type":"blob","sha":"b2"}'
+        .. ']}',
+}
+http_responses["https://raw.githubusercontent.com/allvpv/koreader-patches/" .. sha_b2 .. "/plugins/bundles.json"] = {
+    body = '{"zenos.koplugin":{"url":"https://objects.githubusercontent.com/zenos-v4.5.0.zip","version":"v4.5.0","sha256":"' .. zenos_v2_sha .. '"}}',
+}
+http_responses["https://objects.githubusercontent.com/zenos-v4.5.0.zip"] = {
+    code = 200,
+    body = zenos_v2_payload,
+}
+res, err = ps:runSync()
+assert(res and not err, "Test 8 failed: " .. tostring(err))
+assert(res.added == 0 and res.updated == 1 and res.removed == 0)
+assert(read_file(tmpdir .. "/plugins/zenos.koplugin/_meta.lua"):find("4.5.0", 1, true))
+assert(not file_exists(tmpdir .. "/plugins/zenos.koplugin/modules/old_only.lua"), "Stale file from v4.4.2 removed on upgrade")
+
+-- Test 9: Safety guards (SHA-256 mismatch, HTTP downgrade redirect, unsafe path, symlink)
+local sha_bad_b = "7777777777777777777777777777777777777777"
+http_responses["https://api.github.com/repos/allvpv/koreader-patches/git/ref/heads/testing"] = {
+    body = '{"object":{"sha":"' .. sha_bad_b .. '"}}',
+}
+http_responses["https://api.github.com/repos/allvpv/koreader-patches/git/trees/" .. sha_bad_b .. "?recursive=1"] = {
+    body = '{"truncated":false,"tree":['
+        .. '{"path":"patches/2-dict-exact-match-first.lua","type":"blob","sha":"d2"},'
+        .. '{"path":"plugins/bundles.json","type":"blob","sha":"b_bad"}'
+        .. ']}',
+}
+-- 9a. SHA-256 mismatch
+http_responses["https://raw.githubusercontent.com/allvpv/koreader-patches/" .. sha_bad_b .. "/plugins/bundles.json"] = {
+    body = '{"zenos.koplugin":{"url":"https://objects.githubusercontent.com/zenos-v4.5.0.zip","version":"v4.5.1","sha256":"' .. string.rep("0", 64) .. '"}}',
+}
+res, err = ps:runSync()
+assert(res == nil and err and err:find("SHA-256 mismatch", 1, true), "Test 9a expected SHA-256 mismatch")
+assert(read_file(tmpdir .. "/plugins/zenos.koplugin/_meta.lua"):find("4.5.0", 1, true), "Existing v4.5.0 untouched")
+
+-- 9b. HTTPS -> HTTP downgrade refused
+http_responses["https://raw.githubusercontent.com/allvpv/koreader-patches/" .. sha_bad_b .. "/plugins/bundles.json"] = {
+    body = '{"zenos.koplugin":{"url":"https://github.com/downgrade.zip","version":"v4.5.1","sha256":"' .. zenos_v1_sha .. '"}}',
+}
+http_responses["https://github.com/downgrade.zip"] = {
+    code = 302,
+    headers = { location = "http://insecure.example.com/zenos.zip" },
+}
+res, err = ps:runSync()
+assert(res == nil and err and err:find("non-HTTPS redirect", 1, true), "Test 9b expected HTTPS downgrade rejected")
+
+-- 9c. Path traversal inside zip rejected
+local evil_zip, evil_sha = make_mock_archive({
+    { path = "zenos.koplugin/_meta.lua", mode = "file", content = "return {}\n" },
+    { path = "zenos.koplugin/../../pwned.lua", mode = "file", content = "return 1\n" },
+})
+http_responses["https://raw.githubusercontent.com/allvpv/koreader-patches/" .. sha_bad_b .. "/plugins/bundles.json"] = {
+    body = '{"zenos.koplugin":{"url":"https://objects.githubusercontent.com/evil.zip","version":"bad","sha256":"' .. evil_sha .. '"}}',
+}
+http_responses["https://objects.githubusercontent.com/evil.zip"] = { code = 200, body = evil_zip }
+res, err = ps:runSync()
+assert(res == nil and err and err:find("Unsafe archive path", 1, true), "Test 9c expected path traversal rejected")
+assert(not file_exists(tmpdir .. "/pwned.lua"))
+
+-- 9d. Symlink inside zip rejected
+local link_zip, link_sha = make_mock_archive({
+    { path = "zenos.koplugin/_meta.lua", mode = "file", content = "return {}\n" },
+    { path = "zenos.koplugin/link", mode = "link", content = "" },
+})
+http_responses["https://raw.githubusercontent.com/allvpv/koreader-patches/" .. sha_bad_b .. "/plugins/bundles.json"] = {
+    body = '{"zenos.koplugin":{"url":"https://objects.githubusercontent.com/link.zip","version":"bad","sha256":"' .. link_sha .. '"}}',
+}
+http_responses["https://objects.githubusercontent.com/link.zip"] = { code = 200, body = link_zip }
+res, err = ps:runSync()
+assert(res == nil and err and err:find("Unsupported archive entry type", 1, true), "Test 9d expected symlink rejected")
+
+-- Test 10: Switching back to stable (no bundles.json) removes managed ZenOS bundle, keeps manual plugins untouched
+ps.config:saveSetting("branch", "stable")
+res, err = ps:runSync()
+assert(res and not err, "Test 10 failed: " .. tostring(err))
+assert(res.removed == 1, "Test 10 expected 1 bundle removed, got " .. tostring(res.removed))
+assert(not file_exists(tmpdir .. "/plugins/zenos.koplugin/_meta.lua"), "ZenOS removed when switching back to stable")
+assert(os.execute("test -d '" .. tmpdir .. "/plugins/zenos.koplugin'") ~= 0)
+assert(file_exists(manual_plugin_meta), "Manual readest.koplugin untouched")
+assert(file_exists(manual_patch), "Manual patch untouched")
+
 os.execute("rm -rf " .. tmpdir)
-print("test_patchsync: ALL 5 TESTS PASSED!")
+print("test_patchsync: ALL 10 TESTS PASSED!")

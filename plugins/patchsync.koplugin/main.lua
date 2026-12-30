@@ -25,11 +25,16 @@ local socket = require("socket")
 local socketutil = require("socketutil")
 local util = require("util")
 local _ = require("gettext")
-local T = require("ffi/util").template
+local ffiUtil = require("ffi/util")
+local T = ffiUtil.template
 
 local DEFAULT_REPO = "allvpv/koreader-patches"
 local DEFAULT_BRANCHES = { "stable", "testing" }
 local DEFAULT_BRANCH = "stable"
+local BUNDLES_MANIFEST_PATH = "plugins/bundles.json"
+local SYNC_SCHEMA_VERSION = 2
+local BUNDLE_DOWNLOAD_TOTAL_TIMEOUT = 180
+local MAX_REDIRECTS = 5
 
 local PatchSync = WidgetContainer:extend{
     name = "patchsync",
@@ -53,6 +58,29 @@ local function isSafeSyncPath(path)
         return true
     end
     return false
+end
+
+local function isSafePluginDirName(name)
+    return type(name) == "string"
+        and name:match("^[%w._%-]+%.koplugin$") ~= nil
+        and not name:find("..", 1, true)
+        and name ~= "patchsync.koplugin"
+end
+
+local function isSafeArchiveRelPath(rel, plugin_dir)
+    if type(rel) ~= "string" or rel == "" then
+        return false
+    end
+    if rel:sub(1, 1) == "/" or rel:find("\\", 1, true) then
+        return false
+    end
+    if rel == ".." or rel:match("^%.%./") or rel:match("/%.%./") or rel:match("/%.%.$") then
+        return false
+    end
+    if rel == plugin_dir or rel == (plugin_dir .. "/") then
+        return true
+    end
+    return rel:sub(1, #plugin_dir + 1) == (plugin_dir .. "/")
 end
 
 local function resolveLocalPath(rel_path)
@@ -100,6 +128,207 @@ local function httpGet(url, extra_headers)
         return nil, string.format("HTTP %s (%s)", tostring(code), tostring(status or "network error"))
     end
     return table.concat(sink), nil, resp_headers
+end
+
+local function httpDownloadToFile(url, dest_path)
+    if type(url) ~= "string" or not url:match("^https://") then
+        return nil, "Only https:// URLs are allowed for plugin bundles"
+    end
+    local current_url = url
+    for _hop = 1, MAX_REDIRECTS do
+        local fh, open_err = io.open(dest_path, "wb")
+        if not fh then
+            return nil, "Cannot open temp file: " .. tostring(open_err)
+        end
+        local closed = false
+        local start_ts = os.time()
+        local function sink(chunk)
+            if not chunk then
+                if not closed then
+                    fh:close()
+                    closed = true
+                end
+                return 1
+            end
+            if os.time() - start_ts > BUNDLE_DOWNLOAD_TOTAL_TIMEOUT then
+                if not closed then
+                    fh:close()
+                    closed = true
+                end
+                return nil, socketutil.SINK_TIMEOUT_CODE or "sink timeout"
+            end
+            return fh:write(chunk)
+        end
+
+        socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, BUNDLE_DOWNLOAD_TOTAL_TIMEOUT)
+        local code, resp_headers, status = socket.skip(1, http.request{
+            url = current_url,
+            method = "GET",
+            redirect = false,
+            headers = {
+                ["User-Agent"] = socketutil.USER_AGENT or "KOReader-patchsync",
+                ["Accept-Encoding"] = "identity",
+            },
+            sink = sink,
+        })
+        socketutil:reset_timeout()
+        if not closed then
+            fh:close()
+            closed = true
+        end
+
+        if (code == 301 or code == 302 or code == 303 or code == 307 or code == 308)
+                and resp_headers and resp_headers.location then
+            os.remove(dest_path)
+            local loc = resp_headers.location
+            if not loc:match("^https://") then
+                return nil, "Refused non-HTTPS redirect: " .. tostring(loc)
+            end
+            current_url = loc
+        elseif code == 200 then
+            return true
+        else
+            os.remove(dest_path)
+            return nil, string.format("HTTP %s (%s)", tostring(code), tostring(status or "network error"))
+        end
+    end
+    os.remove(dest_path)
+    return nil, "Too many redirects"
+end
+
+local function computeFileSha256(filepath)
+    local sha2 = require("ffi/sha2")
+    local fh, err = io.open(filepath, "rb")
+    if not fh then
+        return nil, "Cannot read downloaded archive: " .. tostring(err)
+    end
+    local append = sha2.sha256()
+    while true do
+        local chunk = fh:read(64 * 1024)
+        if not chunk then
+            break
+        end
+        append(chunk)
+    end
+    fh:close()
+    local digest = append()
+    if type(digest) ~= "string" then
+        return nil, "Failed to compute SHA-256"
+    end
+    return digest:lower()
+end
+
+local function checkFileLuaSyntax(filepath)
+    local fh, err = io.open(filepath, "rb")
+    if not fh then
+        return "cannot read " .. filepath .. ": " .. tostring(err)
+    end
+    local content = fh:read("*a")
+    fh:close()
+    return util.checkLuaSyntax(content)
+end
+
+local function extractBundleArchive(zip_path, plugin_dir, stage_root)
+    local Archiver = require("ffi/archiver")
+    if util.directoryExists(stage_root) then
+        ffiUtil.purgeDir(stage_root)
+    end
+    util.makePath(stage_root)
+
+    local reader = Archiver.Reader:new()
+    if not reader:open(zip_path) then
+        return nil, "Cannot open archive: " .. tostring(reader.err or "unknown error")
+    end
+
+    local extracted_files = 0
+    for entry in reader:iterate() do
+        local rel = type(entry.path) == "string" and entry.path:gsub("^%./+", "") or ""
+        if rel ~= "" then
+            if not isSafeArchiveRelPath(rel, plugin_dir) then
+                reader:close()
+                return nil, "Unsafe archive path: " .. tostring(entry.path)
+            end
+            if entry.mode ~= "file" and entry.mode ~= "directory" then
+                reader:close()
+                return nil, "Unsupported archive entry type (" .. tostring(entry.mode) .. "): " .. tostring(entry.path)
+            end
+            local dest = stage_root .. "/" .. rel
+            if entry.mode == "directory" then
+                util.makePath(dest)
+            else
+                local parent = util.splitFilePathName(dest)
+                if parent and parent ~= "" and not util.directoryExists(parent) then
+                    util.makePath(parent)
+                end
+                if not reader:extractToPath(entry.path, dest) then
+                    local extract_err = reader.err or ("failed to extract " .. entry.path)
+                    reader:close()
+                    return nil, extract_err
+                end
+                extracted_files = extracted_files + 1
+            end
+        end
+    end
+    local read_err = reader.err
+    reader:close()
+
+    if read_err then
+        return nil, "Archive read error: " .. tostring(read_err)
+    end
+    if extracted_files == 0 then
+        return nil, "Archive contained no files"
+    end
+
+    local staged_plugin = stage_root .. "/" .. plugin_dir
+    local meta_path = staged_plugin .. "/_meta.lua"
+    if not util.fileExists(meta_path) then
+        return nil, "Archive is missing " .. plugin_dir .. "/_meta.lua"
+    end
+    local meta_err = checkFileLuaSyntax(meta_path)
+    if meta_err then
+        return nil, "Lua syntax error in " .. plugin_dir .. "/_meta.lua:\n" .. meta_err
+    end
+    local main_path = staged_plugin .. "/main.lua"
+    if util.fileExists(main_path) then
+        local main_err = checkFileLuaSyntax(main_path)
+        if main_err then
+            return nil, "Lua syntax error in " .. plugin_dir .. "/main.lua:\n" .. main_err
+        end
+    end
+
+    return true
+end
+
+local function installStagedBundle(stage_root, plugin_dir, plugins_root)
+    local staged = stage_root .. "/" .. plugin_dir
+    local target = plugins_root .. "/" .. plugin_dir
+    local backup = plugins_root .. "/.patchsync_old_" .. plugin_dir
+
+    if util.directoryExists(backup) then
+        ffiUtil.purgeDir(backup)
+    end
+
+    local had_old = util.directoryExists(target)
+    if had_old then
+        local ok_bk, bk_err = os.rename(target, backup)
+        if not ok_bk then
+            return nil, "Could not replace existing " .. plugin_dir .. ": " .. tostring(bk_err)
+        end
+    end
+
+    local ok_mv, mv_err = os.rename(staged, target)
+    if not ok_mv then
+        if had_old then
+            os.rename(backup, target)
+        end
+        return nil, "Could not install " .. plugin_dir .. ": " .. tostring(mv_err)
+    end
+
+    if had_old then
+        ffiUtil.purgeDir(backup)
+    end
+    ffiUtil.purgeDir(stage_root)
+    return true
 end
 
 function PatchSync:init()
@@ -184,7 +413,18 @@ function PatchSync:allManifestFilesExist(manifest)
     return true
 end
 
-function PatchSync:runSync()
+function PatchSync:allBundlesExist(bundles)
+    local plugins_root = DataStorage:getDataDir() .. "/plugins"
+    for plugin_dir in pairs(bundles) do
+        local meta = plugins_root .. "/" .. plugin_dir .. "/_meta.lua"
+        if not util.fileExists(meta) then
+            return false
+        end
+    end
+    return true
+end
+
+function PatchSync:runSync(on_status)
     -- Reload config from disk in case the user hand-edited settings/patchsync.lua
     self:loadConfig()
 
@@ -214,13 +454,17 @@ function PatchSync:runSync()
         return nil, T(_("Unexpected GitHub response for branch '%1'."), branch)
     end
 
+    local prev_schema = self.state:readSetting("schema_version")
     local prev_manifest = self.state:readSetting("manifest") or {}
+    local prev_bundles = self.state:readSetting("bundles") or {}
     local prev_repo = self.state:readSetting("last_repo")
     local prev_branch = self.state:readSetting("last_branch")
     local prev_commit = self.state:readSetting("last_commit")
 
-    if prev_repo == repo and prev_branch == branch and prev_commit == commit_sha
-            and self:allManifestFilesExist(prev_manifest) then
+    if prev_schema == SYNC_SCHEMA_VERSION
+            and prev_repo == repo and prev_branch == branch and prev_commit == commit_sha
+            and self:allManifestFilesExist(prev_manifest)
+            and self:allBundlesExist(prev_bundles) then
         return {
             up_to_date = true,
             branch = branch,
@@ -246,11 +490,58 @@ function PatchSync:runSync()
         return nil, _("Repository tree was truncated by GitHub API; aborting for safety.")
     end
 
-    -- 3. Collect all syncable blobs under patches/ and plugins/*.koplugin/
+    -- 3. Collect all syncable blobs under patches/ and plugins/*.koplugin/, plus optional bundles.json
     local remote_files = {}
+    local remote_plugin_dirs = {}
+    local has_bundles_manifest = false
     for _, entry in ipairs(tree_data.tree) do
-        if entry.type == "blob" and isSafeSyncPath(entry.path) and entry.sha then
-            remote_files[entry.path] = entry.sha
+        if entry.type == "blob" and entry.sha then
+            if isSafeSyncPath(entry.path) then
+                remote_files[entry.path] = entry.sha
+                local pdir = entry.path:match("^plugins/([^/]+%.koplugin)/")
+                if pdir then
+                    remote_plugin_dirs[pdir] = true
+                end
+            elseif entry.path == BUNDLES_MANIFEST_PATH then
+                has_bundles_manifest = true
+            end
+        end
+    end
+
+    -- 3b. Parse optional plugins/bundles.json (external release-zip plugins)
+    local remote_bundles = {}
+    if has_bundles_manifest then
+        local bundles_url = string.format(
+            "https://raw.githubusercontent.com/%s/%s/%s",
+            repo, commit_sha, BUNDLES_MANIFEST_PATH
+        )
+        local bundles_body, b_err = httpGet(bundles_url)
+        if not bundles_body then
+            return nil, T(_("Failed to download %1:\n%2"), BUNDLES_MANIFEST_PATH, b_err)
+        end
+        local ok_b, parsed = pcall(JSON.decode, bundles_body)
+        if not ok_b or type(parsed) ~= "table" then
+            return nil, T(_("Invalid JSON in %1."), BUNDLES_MANIFEST_PATH)
+        end
+        for plugin_dir, spec in pairs(parsed) do
+            if not isSafePluginDirName(plugin_dir) then
+                return nil, T(_("Invalid bundle plugin name in %1: %2"), BUNDLES_MANIFEST_PATH, tostring(plugin_dir))
+            end
+            if remote_plugin_dirs[plugin_dir] then
+                return nil, T(_("Plugin %1 is listed in both plugins/ and %2."), plugin_dir, BUNDLES_MANIFEST_PATH)
+            end
+            if type(spec) ~= "table" or type(spec.url) ~= "string" or not spec.url:match("^https://") then
+                return nil, T(_("Invalid https:// URL for bundle %1."), plugin_dir)
+            end
+            local sha256 = type(spec.sha256) == "string" and spec.sha256:lower() or ""
+            if not sha256:match("^[0-9a-f]+$") or #sha256 ~= 64 then
+                return nil, T(_("Invalid SHA-256 for bundle %1."), plugin_dir)
+            end
+            remote_bundles[plugin_dir] = {
+                url = spec.url,
+                sha256 = sha256,
+                version = type(spec.version) == "string" and spec.version or "",
+            }
         end
     end
 
@@ -288,6 +579,64 @@ function PatchSync:runSync()
         end
     end
 
+    -- 4b. Download, verify SHA-256, and stage changed/missing release-zip bundles
+    local plugins_root = DataStorage:getDataDir() .. "/plugins"
+    util.makePath(plugins_root)
+    local staged_bundles = {}
+    local function cleanupStagedBundles()
+        for _, item in ipairs(staged_bundles) do
+            if util.directoryExists(item.stage_root) then
+                ffiUtil.purgeDir(item.stage_root)
+            end
+        end
+    end
+
+    for plugin_dir, spec in pairs(remote_bundles) do
+        local prev_spec = prev_bundles[plugin_dir]
+        local on_disk = util.fileExists(plugins_root .. "/" .. plugin_dir .. "/_meta.lua")
+        if not prev_spec or prev_spec.sha256 ~= spec.sha256 or not on_disk then
+            local label = spec.version ~= "" and (plugin_dir .. " (" .. spec.version .. ")") or plugin_dir
+            if on_status then
+                on_status(T(_("Downloading %1…"), label))
+            end
+            local tmp_zip = plugins_root .. "/.patchsync_tmp_" .. plugin_dir .. ".zip"
+            local stage_root = plugins_root .. "/.patchsync_stage_" .. plugin_dir
+            local ok_dl, dl_err = httpDownloadToFile(spec.url, tmp_zip)
+            if not ok_dl then
+                cleanupStagedBundles()
+                return nil, T(_("Failed to download %1:\n%2"), label, dl_err)
+            end
+            local actual_sha, sha_err = computeFileSha256(tmp_zip)
+            if not actual_sha then
+                os.remove(tmp_zip)
+                cleanupStagedBundles()
+                return nil, T(_("Could not verify SHA-256 for %1:\n%2"), label, sha_err)
+            end
+            if actual_sha ~= spec.sha256 then
+                os.remove(tmp_zip)
+                cleanupStagedBundles()
+                return nil, T(_("SHA-256 mismatch for %1; sync aborted."), label)
+            end
+            if on_status then
+                on_status(T(_("Extracting %1…"), label))
+            end
+            local ok_ex, ex_err = extractBundleArchive(tmp_zip, plugin_dir, stage_root)
+            os.remove(tmp_zip)
+            if not ok_ex then
+                if util.directoryExists(stage_root) then
+                    ffiUtil.purgeDir(stage_root)
+                end
+                cleanupStagedBundles()
+                return nil, T(_("Failed to extract %1:\n%2"), label, ex_err)
+            end
+            staged_bundles[#staged_bundles + 1] = {
+                plugin_dir = plugin_dir,
+                stage_root = stage_root,
+                is_new = (prev_spec == nil),
+            }
+        end
+    end
+
     -- 5. Write validated downloads to disk (preserving .disabled state for patches)
     for rel_path, content in pairs(downloads) do
         local target = resolveLocalPath(rel_path)
@@ -301,14 +650,28 @@ function PatchSync:runSync()
         end
         local ok_write = util.writeToFile(content, target, true)
         if not ok_write then
+            cleanupStagedBundles()
             return nil, T(_("Failed to write %1"), target)
+        end
+    end
+
+    -- 5b. Atomically install staged release-zip bundles
+    for _, item in ipairs(staged_bundles) do
+        local ok_inst, inst_err = installStagedBundle(item.stage_root, item.plugin_dir, plugins_root)
+        if not ok_inst then
+            cleanupStagedBundles()
+            return nil, inst_err
+        end
+        if item.is_new then
+            to_add[#to_add + 1] = "plugins/" .. item.plugin_dir
+        else
+            to_update[#to_update + 1] = "plugins/" .. item.plugin_dir
         end
     end
 
     -- 6. Remove files previously managed by patchsync that are no longer on this branch
     --    (never auto-delete patchsync itself so the user can always switch branches back)
     local to_remove = {}
-    local plugins_root = DataStorage:getDataDir() .. "/plugins"
     for rel_path in pairs(prev_manifest) do
         if remote_files[rel_path] == nil and not rel_path:match("^plugins/patchsync%.koplugin/") then
             local target = resolveLocalPath(rel_path)
@@ -330,8 +693,21 @@ function PatchSync:runSync()
         end
     end
 
+    -- 6b. Remove release-zip bundles previously managed by patchsync that are no longer on this branch
+    for plugin_dir in pairs(prev_bundles) do
+        if remote_bundles[plugin_dir] == nil and isSafePluginDirName(plugin_dir) then
+            local target = plugins_root .. "/" .. plugin_dir
+            if util.directoryExists(target) then
+                ffiUtil.purgeDir(target)
+                to_remove[#to_remove + 1] = "plugins/" .. plugin_dir
+            end
+        end
+    end
+
     -- 7. Persist new manifest & sync state
+    self.state:saveSetting("schema_version", SYNC_SCHEMA_VERSION)
     self.state:saveSetting("manifest", remote_files)
+    self.state:saveSetting("bundles", remote_bundles)
     self.state:saveSetting("last_repo", repo)
     self.state:saveSetting("last_branch", branch)
     self.state:saveSetting("last_commit", commit_sha)
@@ -354,8 +730,19 @@ function PatchSync:pullNow()
     UIManager:show(progress)
     UIManager:forceRePaint()
 
-    local res, err = self:runSync()
-    UIManager:close(progress)
+    local function on_status(msg)
+        if progress then
+            UIManager:close(progress)
+        end
+        progress = InfoMessage:new{ text = msg }
+        UIManager:show(progress)
+        UIManager:forceRePaint()
+    end
+
+    local res, err = self:runSync(on_status)
+    if progress then
+        UIManager:close(progress)
+    end
 
     if not res then
         logger.warn("PatchSync failed:", err)
