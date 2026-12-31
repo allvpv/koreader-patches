@@ -29,6 +29,7 @@ Switch between `stable` and `testing` anytime from inside KOReader (**Tools → 
 | **Top-left bookmark dogear** | [`patches/2-dogear-top-left.lua`](patches/2-dogear-top-left.lua) | Moves KOReader's mini folded-corner bookmark icon from the top-right corner to the top-left corner (rotated 90° to hug the left edge and sized against the left margin) — useful when your bookmark tap gesture is on the top-left corner. |
 | **Smaller drag threshold** | [`patches/2-pan-threshold.lua`](patches/2-pan-threshold.lua) | Lowers KOReader's drag detection distance (`PAN_THRESHOLD`) from `35 dp` (~5.5 mm) to `8 dp` (~1.3 mm, matching Android `touchSlop`) so slow drags (like LiveLight edge slides) register cleanly even with a short hold interval (e.g. `200 ms`). |
 | **Compact Knuth justification menu** | [`patches/2-knuth-compact-menu.lua`](patches/2-knuth-compact-menu.lua) | Collapses the 9 Knuth / page-level justification rows in the `Aa` bottom bar into a single `Justification  [ greedy \| page-level \| ⋮ ]` row. Dims and disables `⋮` in `greedy` mode; tapping `⋮` in `page-level` mode opens a bottom sub-panel with full-width stacked toggle switches and live value readouts for the 6 editable settings (1-tap presets, hold label for help, hold preset for default, `⋮` for custom numeric spinboxes). Safe no-op on stock KOReader. |
+| **Adjustable top status bar margin** | [`patches/2-zen-topbar-top-margin.lua`](patches/2-zen-topbar-top-margin.lua) | Adds a **Top margin** spinner (`0`–`50`, default `2`) under **Zen Settings → Reader → Appearance → Top status bar** so you can adjust how far the reader top status bar sits from the top bezel. Updates both bar rendering and reserved top page margin live without restarting. Safe no-op when ZenOS isn't installed. |
 
 ## First-Time Install (only needed once)
 
@@ -64,4 +65,5 @@ luajit tests/test_custom_settings.lua
 luajit tests/test_dogear_top_left.lua
 luajit tests/test_pan_threshold.lua
 luajit tests/test_knuth_compact_menu.lua
+luajit tests/test_zen_topbar_top_margin.lua
 ```
